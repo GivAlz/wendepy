@@ -207,7 +207,9 @@ class ModelBuilder:
         n = pypsa.Network()
         n.set_snapshots(list(self.snapshots))
         if self.snapshot_weightings is not None:
-            n.snapshot_weightings.loc[:, :] = self.snapshot_weightings
+            weights = n.snapshot_weightings.astype(float)
+            weights.loc[:, :] = self.snapshot_weightings
+            n.snapshot_weightings = weights
         n.meta["units"] = dict(self.units)
         n.meta["regions"] = list(self.regions.nodes)
 
