@@ -16,7 +16,14 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = []
+dependencies = [
+    "highspy>=1.10",
+    "linopy>=0.5",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pydantic>=2.10",
+    "pypsa>=1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
@@ -41,6 +48,7 @@ addopts = "--strict-markers"
 [dependency-groups]
 dev = [
     "mypy>=1.15",
+    "pandas-stubs>=2.2",
     "pytest>=8.3",
     "ruff>=0.11",
 ]
