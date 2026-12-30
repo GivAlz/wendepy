@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-License-Identifier: Apache-2.0
+cff-version: 1.2.0
+message: "If you use wendepy in your research, please cite it using this metadata."
+title: wendepy
+type: software
+version: "0.1.0.dev0"
+repository-code: "https://github.com/GivAlz/wendepy"
+abstract: >-
+  Composable, auditable, and independently verified energy-transition modeling in Python, built
+  on PyPSA and linopy.
+authors:
+  - family-names: Alzetta
+    given-names: Giovanni
+license: Apache-2.0
