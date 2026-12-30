@@ -1,11 +1,10 @@
-# Step 3: A Small Power Grid
+# Step 2: A Small Power Grid
 
 > **Work in progress:** This tutorial is an early draft and will be expanded and refined in
 > upcoming releases.
 
 In [Step 1](../step-01-house-solar/README.md) we modeled a single house (`kW` / `kWh`) buying power
-from the grid ([Step 2](../step-02-house-city-data/README.md) will extend that with real city data
-and day length). Here we zoom out to a utility-scale power grid (`MW` / `MWh`) that must build and
+from the grid. Here we zoom out to a utility-scale power grid (`MW` / `MWh`) that must build and
 run *all* of its own supply: wind, solar, a gas backup plant, and a 4-hour battery.
 
 The code structure is identical — the same `ModelBuilder`, `PowerBlock`, and `StorageBlock`, just
@@ -15,7 +14,7 @@ of an unlimited grid connection.
 ## Run it
 
 ```bash
-uv run python tutorials/step-03-power-grid/run.py
+uv run python tutorials/step-02-power-grid/run.py
 ```
 
 ## What's new compared to Step 1

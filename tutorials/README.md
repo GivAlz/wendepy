@@ -63,31 +63,27 @@ Before opening Step 1, here is the mental model behind every model in `wendepy`:
 
 ## Tutorial Map
 
-Like `deal.II`, start with the short core sequence and then branch out to the topics you care about:
+Start with Step 1, then branch to the topic you want next:
 
 ```mermaid
 flowchart TD
     intro["Setup & Core Concepts (this page)"]
     s1["step-01: House Basics — Solar & Battery"]
-    s2["step-02: House with City Data & Day Length (to be completed)"]
-    s3["step-03: A Small Power Grid (Wind, Solar, Gas, Battery)"]
-    s4["step-04: Custom Rules & Your Own Block (planned)"]
-    s5["step-05: Multi-Region & Transmission (planned)"]
-    s6["step-06: Sector Coupling — Heat & H2 (planned)"]
-    s7["step-07: Multi-Decade Transitions (planned)"]
-    s8["step-08: Large Models & Pluggable Solvers (planned)"]
+    s2["step-02: A Small Power Grid (Wind, Solar, Gas, Battery)"]
+    s3["step-03: Your City, Day Length & Real Solar Data (to be completed)"]
 
-    intro --> s1 --> s2 --> s3 --> s4
-    s4 --> s5 --> s8
-    s4 --> s6
-    s4 --> s7
+    intro --> s1
+    s1 --> s2
+    s1 --> s3
+
+    style s3 fill:#f3f4f6,stroke:#9ca3af,stroke-dasharray: 5 5,color:#6b7280
 ```
 
 ### Tutorials
 
 - [step-01: House Basics — Solar & Battery](step-01-house-solar/README.md) — evaluate rooftop solar
   and a home battery hour by hour, compare rough paper math vs. real dispatch, and compute payback.
-- [step-02: Your City, Day Length, and Real Solar Data](step-02-house-city-data/README.md) —
-  *to be completed* (introduction only for now).
-- [step-03: A Small Power Grid](step-03-power-grid/README.md) — scale up from a house (kW) to a
+- [step-02: A Small Power Grid](step-02-power-grid/README.md) — scale up from a house (kW) to a
   grid (MW) with wind, solar, gas backup, and battery storage.
+- [step-03: Your City, Day Length, and Real Solar Data](step-03-house-city-data/README.md) —
+  *to be completed* (introduction only for now).

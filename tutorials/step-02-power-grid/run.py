@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Step 3: build, inspect, solve, and verify a single-node power grid.
+"""Step 2: build, inspect, solve, and verify a single-node power grid.
 
 Run from the repository root:
-    uv run python tutorials/step-03-power-grid/run.py
+    uv run python tutorials/step-02-power-grid/run.py
 """
 
 from __future__ import annotations
@@ -51,10 +51,10 @@ def make_profiles(snapshots: pd.DatetimeIndex) -> pd.DataFrame:
 
 
 def build_and_solve() -> Results:
-    """Assemble, solve, and independently verify the step-03 power-grid model."""
+    """Assemble, solve, and independently verify the step-02 power-grid model."""
     snapshots = pd.date_range("2025-01-01", periods=econ.HOURS_PER_YEAR, freq="h")
     profiles = make_profiles(snapshots)
-    src = Source(dataset="step-03-example", note="illustrative tutorial inputs")
+    src = Source(dataset="step-02-example", note="illustrative tutorial inputs")
 
     technologies = [
         TechnologySpec(
@@ -118,7 +118,7 @@ def build_and_solve() -> Results:
 
 
 def main() -> Results:
-    """Run step-03 and print provenance, LP ranges, results, and verification ratios."""
+    """Run step-02 and print provenance, LP ranges, results, and verification ratios."""
     results = build_and_solve()
     n = results.network
 

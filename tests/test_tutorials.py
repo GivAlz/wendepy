@@ -40,8 +40,8 @@ def test_step_01_house_solar_tutorial() -> None:
     assert float(battery.components.loc[("Store", "battery"), "capacity"]) > 0.0
 
 
-def test_step_03_power_grid_tutorial() -> None:
-    module = _load_tutorial("step_03_power_grid", TUTORIALS_DIR / "step-03-power-grid" / "run.py")
+def test_step_02_power_grid_tutorial() -> None:
+    module = _load_tutorial("step_02_power_grid", TUTORIALS_DIR / "step-02-power-grid" / "run.py")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", verify.RangeWarning)
         results = module.build_and_solve()

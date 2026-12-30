@@ -1,4 +1,4 @@
-# Step 2: Your City, Day Length, and Real Solar Data
+# Step 3: Your City, Day Length, and Real Solar Data
 
 > **Work in progress:** This tutorial is an early draft and will be expanded and refined in
 > upcoming releases.
@@ -20,4 +20,4 @@ latitude controls seasonal day length and sun angle, while local weather determi
 ## Status
 
 **To be completed.** This tutorial is planned as one of the next additions after `v0.1.0`. For
-now, continue to [Step 3: A Small Power Grid](../step-03-power-grid/README.md).
+now, continue to [Step 2: A Small Power Grid](../step-02-power-grid/README.md).
