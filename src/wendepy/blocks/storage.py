@@ -4,19 +4,15 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 import linopy
 
+from wendepy.blocks.power import _scale
 from wendepy.builder import ModelBuilder
 from wendepy.specs import StorageSpec
 
 __all__ = ["StorageBlock"]
-
-
-def _scale(value: float, weight: float) -> float:
-    return value * weight if math.isfinite(value) else math.inf
 
 
 class StorageBlock:

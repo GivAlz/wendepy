@@ -187,6 +187,9 @@ class ModelBuilder:
     def ensure_bus(self, region: str, carrier: str, *, unit: str | None = None) -> str:
         """Ensure carrier and bus exist in the active network and return the bus name.
 
+        The unit is that of the carrier in the builder's ``units`` (``units={"co2": "kg/h"}``), or
+        the power unit if the carrier is not listed.
+
         Raises ``ValueError`` if ``unit`` is given and the bus already has a different one.
         """
         n = self.network
@@ -194,7 +197,17 @@ class ModelBuilder:
             n.add("Carrier", carrier)
         name = self.bus_name(region, carrier)
         if name not in n.buses.index:
-            n.add("Bus", name, carrier=carrier, unit=unit or self.units["power"])
+            default_unit = (
+                self.units["power"]
+                if carrier in ("power", "energy", "money")
+                else self.units.get(carrier, self.units["power"])
+            )
+            n.add(
+                "Bus",
+                name,
+                carrier=carrier,
+                unit=unit or default_unit,
+            )
         elif unit is not None and n.buses.at[name, "unit"] != unit:
             raise ValueError(
                 f"bus {name!r} has unit {n.buses.at[name, 'unit']!r}, cannot reuse it with "
@@ -271,6 +284,9 @@ class ModelBuilder:
             n.optimize.create_model(include_objective_constant=False)
             for block in self.blocks:
                 block.add_constraints(self, n.model)
+        except Exception:
+            del n.model
+            raise
         finally:
             self._network = None
         n.meta["ranges"] = verify.numerics.ranges(n.model)

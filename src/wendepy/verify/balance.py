@@ -229,6 +229,7 @@ def check(
       ``n.meta["symmetric_storage"]``.
     - ``"limits"``: capacity bounds, dispatch bounds, optional annual energy limits
       (``e_sum_min``/``e_sum_max``), and served load.
+      The links in each group of ``n.meta["shared_capacity"]`` together use one capacity.
     - ``"transmission"`` (if ``n.meta["corridors"]`` is set): paired corridor symmetry.
     - ``"cost"`` (if ``reported_cost`` is given): ``reported_cost`` vs. the cost recomputed from
       the capacities, dispatch and cost inputs of every component. It does not read the objective,
@@ -414,6 +415,27 @@ def check(
                 energy_unit,
                 floor,
             )
+
+    for name, group in n.meta.get("shared_capacity", {}).items():
+        first = float(links.p_nom_opt[group[0]])
+        others = links.p_nom_opt[group[1:]]
+        judge(
+            "limits",
+            "modes with different capacities",
+            others - first,
+            _size(others, pd.Series(first, index=others.index)),
+            power_unit,
+        )
+        limit = n.get_switchable_as_dense("Link", "p_max_pu")[group]
+        used = (p["Link"][group] / limit.where(limit > 0)).sum(axis=1).to_frame(name)
+        size = pd.Series({name: first})
+        judge(
+            "limits",
+            "modes above their shared capacity",
+            (used - size).clip(lower=0),
+            size,
+            power_unit,
+        )
 
     if not n.loads.empty:
         demand = n.get_switchable_as_dense("Load", "p_set").reindex(
