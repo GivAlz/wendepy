@@ -209,8 +209,8 @@ def summarize(
 
     batt_kwh = float(n.stores.loc["battery", "e_nom_opt"]) if "battery" in n.stores.index else 0.0
     batt_kw = (
-        float(n.links.loc["battery_discharge", "p_nom_opt"])
-        if "battery_discharge" in n.links.index
+        float(n.links.loc["battery_charge", "p_nom_opt"])  # inverter rating, on the house side
+        if "battery_charge" in n.links.index
         else 0.0
     )
 

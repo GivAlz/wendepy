@@ -65,7 +65,12 @@ class TechnologySpec(BaseModel):
 
 
 class StorageSpec(BaseModel):
-    """Specification for a carrier-agnostic energy storage asset with charge/discharge links."""
+    """Specification for a carrier-agnostic energy storage asset with charge/discharge links.
+
+    Power (``p_nom``, ``p_nom_max``, ``capex_power``, ``max_hours``) is rated on the carrier side:
+    a 1 kW battery delivers 1 kW and, with ``symmetric_power``, draws at most 1 kW to charge. Energy
+    (``e_nom``) is what the store holds.
+    """
 
     model_config = ConfigDict(frozen=True)
 
