@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import math
+from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wendepy import econ
 
 __all__ = [
+    "Asset",
     "DemandSpec",
     "RegionGraph",
     "Source",
@@ -29,28 +31,25 @@ class Source(BaseModel):
     note: str = ""
 
 
-class TechnologySpec(BaseModel):
-    """Specification for a dispatchable or variable generation technology."""
+class Asset(BaseModel):
+    """What everything with a size and a price has in common."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str
-    carrier: str = "electricity"
     capex: float = Field(default=0.0, ge=0.0)
     opex_fix: float = Field(default=0.0, ge=0.0)
     marginal_cost: float = 0.0
     lifetime: float = Field(default=25.0, gt=0.0)
     wacc: float = Field(default=0.07, ge=0.0)
-    efficiency: float = Field(default=1.0, gt=0.0)
     p_nom: float = Field(default=0.0, ge=0.0)
     p_nom_extendable: bool = True
     p_nom_min: float = Field(default=0.0, ge=0.0)
     p_nom_max: float = Field(default=math.inf, gt=0.0)
-    profile: str | None = None
     source: Source | None = None
 
     @model_validator(mode="after")
-    def _validate_bounds(self) -> TechnologySpec:
+    def _validate_asset(self) -> Self:
         if not self.name.strip():
             raise ValueError("name must be non-empty")
         if self.p_nom_min > self.p_nom_max:
@@ -62,6 +61,14 @@ class TechnologySpec(BaseModel):
     def annualized_capital_cost(self) -> float:
         """Return annualized fixed cost per unit of capacity via ``wendepy.econ``."""
         return econ.annualized_unit_cost(self.capex, self.opex_fix, self.wacc, self.lifetime)
+
+
+class TechnologySpec(Asset):
+    """Specification for a dispatchable or variable generation technology."""
+
+    carrier: str = "electricity"
+    efficiency: float = Field(default=1.0, gt=0.0)
+    profile: str | None = None
 
 
 class StorageSpec(BaseModel):
