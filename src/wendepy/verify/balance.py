@@ -200,7 +200,8 @@ def annual(n: pypsa.Network) -> pd.DataFrame:
 
     if not n.stores.empty:
         _, standing = _standing_loss(n)
-        parts.append(_rows("store", hours @ p["Store"], n.stores.bus, standing.sum()))
+        standing_loss = standing.sum().where(~n.stores.bus.isin(non_energy), 0.0)
+        parts.append(_rows("store", hours @ p["Store"], n.stores.bus, standing_loss))
 
     if not parts:
         empty = pd.DataFrame(columns=["bus", "flow", "name", "energy", "loss"])
@@ -224,12 +225,14 @@ def check(
       for primary and extra ports (``bus2``, ``bus3``, ...).
     - ``"annual balance"``: annual energy closure on every bus from ``annual(n)``.
     - ``"storage"`` (if stores exist): state-of-charge recurrence, non-negativity, and capacity
-      upper bound.
+      upper bound; equal charge and discharge power on the carrier side for the pairs of links in
+      ``n.meta["symmetric_storage"]``.
     - ``"limits"``: capacity bounds, dispatch bounds, optional annual energy limits
       (``e_sum_min``/``e_sum_max``), and served load.
     - ``"transmission"`` (if ``n.meta["corridors"]`` is set): paired corridor symmetry.
-    - ``"cost"`` (if ``reported_cost`` is given): ``reported_cost`` vs. objective plus fixed
-      capital cost of non-extendable assets.
+    - ``"cost"`` (if ``reported_cost`` is given): ``reported_cost`` vs. the cost recomputed from
+      the capacities, dispatch and cost inputs of every component. It does not read the objective,
+      so terms that a block adds directly to the objective make it fail.
 
     Returns a dict mapping each check name to its worst ``residual / tolerance`` ratio (all
     ``<= 1.0``). Raises ``RuntimeError`` when any residual exceeds its tolerance.
@@ -333,6 +336,18 @@ def check(
             store_size,
             energy_unit,
         )
+        pairs = n.meta.get("symmetric_storage", [])
+        if pairs:
+            charge, discharge = (list(side) for side in zip(*pairs, strict=True))
+            drawn = links.p_nom_opt[charge]
+            given = (links.p_nom_opt * links.efficiency)[discharge].set_axis(drawn.index)
+            judge(
+                "storage",
+                "equal charge and discharge power",
+                drawn - given,
+                _size(drawn, given),
+                power_unit,
+            )
 
     hours = n.snapshot_weightings["generators"]
     scaled_annual = bool(n.meta.get("scale_annual_rows", False))
@@ -419,18 +434,15 @@ def check(
         )
 
     if reported_cost is not None:
-        left_out = 0.0
-        for static, nom in ((n.generators, "p_nom"), (links, "p_nom"), (stores, "e_nom")):
-            if not static.empty:
-                fixed = ~static[f"{nom}_extendable"]
-                left_out += float((static.capital_cost * static[nom])[fixed].sum())
-        objective = np.nan if n.objective is None else float(n.objective)
-        residual = pd.Series(
-            [reported_cost - (objective + left_out)],
-            index=["total"],
-            dtype=float,
+        # PyPSA rounds statistics to 2 decimals by default, far coarser than the tolerance.
+        costs = n.statistics.system_cost(groupby=False, round=15)
+        residual = pd.Series([reported_cost - float(costs.sum())], index=["total"], dtype=float)
+        judge(
+            "cost",
+            "reported cost vs. cost recomputed from capacities and dispatch",
+            residual,
+            float(max(abs(reported_cost), costs.abs().sum())),
+            money_unit,
         )
-        total = float(np.nanmax(np.abs([reported_cost, objective, left_out])))
-        judge("cost", "reported cost vs. objective plus fixed capital", residual, total, money_unit)
 
     return worst

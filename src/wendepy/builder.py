@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -57,6 +58,37 @@ def inputs(network: pypsa.Network) -> pd.DataFrame:
     if not records:
         return pd.DataFrame(columns=columns)
     return pd.DataFrame(records, columns=columns)
+
+
+def _inputs_digest(network: pypsa.Network) -> str:
+    """Digest everything the LP is made from: snapshot weights and all component inputs.
+
+    What a solve writes is left out (outputs, ``control`` and the ``SubNetwork`` table), so solving
+    a network does not change its digest.
+    """
+    digest = hashlib.sha256()
+    frames = [("snapshots", network.snapshot_weightings)]
+    for component in network.components:
+        if component.name == "SubNetwork":
+            continue
+        status = component.defaults["status"]
+        skip = {*status.index[status.str.startswith("Output")], "control"}
+        static = component.static
+        frames.append((component.name, static[[col for col in static if col not in skip]]))
+        frames += [
+            (f"{component.name}-{attr}", frame)
+            for attr, frame in component.dynamic.items()
+            if attr not in skip
+        ]
+    for name, frame in frames:
+        if not frame.empty:
+            digest.update(f"{name}{list(frame.columns)}".encode())
+            digest.update(pd.util.hash_pandas_object(frame).to_numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _program_names(model: linopy.Model) -> list[str]:
+    return sorted([*model.variables, *model.constraints])
 
 
 def _fixed_capital_cost(network: pypsa.Network) -> float:
@@ -153,13 +185,21 @@ class ModelBuilder:
         return f"{self.regions.prefix(region)}{name}"
 
     def ensure_bus(self, region: str, carrier: str, *, unit: str | None = None) -> str:
-        """Ensure carrier and bus exist in the active network and return the bus name."""
+        """Ensure carrier and bus exist in the active network and return the bus name.
+
+        Raises ``ValueError`` if ``unit`` is given and the bus already has a different one.
+        """
         n = self.network
         if carrier not in n.carriers.index:
             n.add("Carrier", carrier)
         name = self.bus_name(region, carrier)
         if name not in n.buses.index:
             n.add("Bus", name, carrier=carrier, unit=unit or self.units["power"])
+        elif unit is not None and n.buses.at[name, "unit"] != unit:
+            raise ValueError(
+                f"bus {name!r} has unit {n.buses.at[name, 'unit']!r}, cannot reuse it with "
+                f"{unit!r}; add the block that sets the unit first"
+            )
         return name
 
     def profile(self, region: str, key: str) -> pd.Series[Any]:
@@ -219,13 +259,40 @@ class ModelBuilder:
             for block in self.blocks:
                 block.add_components(self)
             n.meta["inputs"] = list(self._provenance)
-            n.optimize.create_model(include_objective_constant=False)
-            for block in self.blocks:
-                block.add_constraints(self, n.model)
-            n.meta["ranges"] = verify.numerics.ranges(n.model)
+            self._create_model(n)
         finally:
             self._network = None
         return n
+
+    def _create_model(self, n: pypsa.Network) -> None:
+        """Write the LP of ``n`` with all block constraints, and remember what it was made from."""
+        self._network = n
+        try:
+            n.optimize.create_model(include_objective_constant=False)
+            for block in self.blocks:
+                block.add_constraints(self, n.model)
+        finally:
+            self._network = None
+        n.meta["ranges"] = verify.numerics.ranges(n.model)
+        n.meta["program"] = {"inputs": _inputs_digest(n), "names": _program_names(n.model)}
+
+    def _refresh_model(self, n: pypsa.Network) -> None:
+        """Rewrite the LP if ``n`` was edited after it was written, or has none (a copy)."""
+        program = n.meta.get("program")
+        if program is None:  # not built by a ModelBuilder
+            return
+        model = getattr(n, "model", None)
+        if model is not None:
+            if _inputs_digest(n) == program["inputs"]:
+                return
+            by_hand = sorted(set(_program_names(model)) ^ set(program["names"]))
+            if by_hand:
+                raise RuntimeError(
+                    "the network was edited after build(), so its equations must be rewritten, but "
+                    f"that would discard changes made directly to network.model: {by_hand}. "
+                    "Put them in a Block, or edit the network before changing the model."
+                )
+        self._create_model(n)
 
     def solve(
         self,
@@ -236,7 +303,13 @@ class ModelBuilder:
         check_balance: bool = True,
         **options: Any,
     ) -> Results:
-        """Warn on ill-scaled LPs, solve ``network``, and independently verify the solution."""
+        """Warn on ill-scaled LPs, solve ``network``, and independently verify the solution.
+
+        If ``network`` was edited after ``build()``, its equations are rewritten first, including
+        the constraints of this builder's blocks. ``inputs(network)`` keeps the values given to
+        ``build()``.
+        """
+        self._refresh_model(network)
         if warn_ranges and "ranges" in network.meta:
             verify.numerics.warn(network.meta["ranges"])
         solve_result = solvers.solve(network, backend=backend, **options)
