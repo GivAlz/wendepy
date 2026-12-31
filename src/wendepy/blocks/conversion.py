@@ -212,9 +212,12 @@ class ConversionBlock:
 
         for key in ("capex", "opex_fix", "marginal_cost", "lifetime", "wacc", "availability"):
             builder.record(name, key, getattr(machine, key), machine.source)
-        if isinstance(machine, HeatPump):
-            for key in ("sink_temperature", "sink_slope", "min_difference", "correction"):
-                builder.record(name, key, getattr(machine, key), machine.source)
+        # Whatever else a machine defines, built in or not. Text keeps the table exportable.
+        for key in type(machine).model_fields:
+            if key not in Conversion.model_fields:
+                value = getattr(machine, key)
+                plain = isinstance(value, (bool, int, float, str))
+                builder.record(name, key, value if plain else str(value), machine.source)
         builder.record(name, "p_nom", machine.p_nom * weight, machine.source)
         builder.record(name, "p_nom_max", _scale(machine.p_nom_max, weight), machine.source)
 

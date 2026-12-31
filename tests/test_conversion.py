@@ -279,6 +279,22 @@ def test_shared_capacity_rated_on_output_with_zero_availability() -> None:
     assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
 
 
+def test_settings_of_a_user_machine_are_recorded() -> None:
+    class GroundPump(Conversion):
+        soil: float = 10.0
+        depths: tuple[float, ...] = (1.0, 2.0)
+
+        def modes(self, ctx: Context) -> Sequence[Mode]:
+            return [Mode("electricity", {"heat": 3.0 + self.soil / 10.0})]
+
+    builder = ModelBuilder(snapshots=range(1))
+    builder.add(ConversionBlock(conversions=[GroundPump(name="pump", soil=8.0, capex=1.0)]))
+    table = inputs(builder.build()).set_index(["component", "parameter"])["value"]
+    assert table["pump", "soil"] == 8.0
+    assert table["pump", "depths"] == "(1.0, 2.0)"
+    assert table.index.is_unique
+
+
 def test_availability_limits_the_rated_flow() -> None:
     boiler = Converter(
         name="boiler", input="gas", outputs={"heat": "eta"}, availability="ready", capex=1.0
