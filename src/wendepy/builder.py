@@ -197,11 +197,16 @@ class ModelBuilder:
             n.add("Carrier", carrier)
         name = self.bus_name(region, carrier)
         if name not in n.buses.index:
+            default_unit = (
+                self.units["power"]
+                if carrier in ("power", "energy", "money")
+                else self.units.get(carrier, self.units["power"])
+            )
             n.add(
                 "Bus",
                 name,
                 carrier=carrier,
-                unit=unit or self.units.get(carrier, self.units["power"]),
+                unit=unit or default_unit,
             )
         elif unit is not None and n.buses.at[name, "unit"] != unit:
             raise ValueError(
@@ -279,6 +284,9 @@ class ModelBuilder:
             n.optimize.create_model(include_objective_constant=False)
             for block in self.blocks:
                 block.add_constraints(self, n.model)
+        except Exception:
+            del n.model
+            raise
         finally:
             self._network = None
         n.meta["ranges"] = verify.numerics.ranges(n.model)

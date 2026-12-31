@@ -17,6 +17,7 @@ from typing import Any, TypeVar
 import linopy
 import numpy as np
 import pandas as pd
+from pydantic import Field
 
 from wendepy.blocks.power import _scale
 from wendepy.builder import ModelBuilder
@@ -75,7 +76,7 @@ class Conversion(Asset):
 
 
 class Converter(Conversion):
-    """A machine with fixed inputs and outputs: a boiler, a power plant, an electrolyser.
+    """A machine with fixed inputs and outputs: a boiler, a power plant, an electrolyzer.
 
     ``outputs`` maps each carrier to its amount per unit of ``input``: a number or the name of an
     hourly profile.
@@ -97,21 +98,28 @@ class HeatPump(Conversion):
     compressor is the limit, and the heat it can give rises and falls with the COP. With ``"heat"``
     the pump gives at most its rated heat, whatever the weather.
 
-    The COP is the fit of Ruhnau et al. (2019), https://doi.org/10.1038/s41597-019-0199-y, for
-    radiators at ``sink_temperature`` minus the outdoor temperature, all in degrees Celsius.
+    The COP is the fit of Ruhnau et al. (2019), https://doi.org/10.1038/s41597-019-0199-y. The
+    water supply (sink) temperature follows ``sink_temperature - sink_slope * outdoor`` (all in
+    degrees Celsius). By default ``sink_temperature=40.0`` and ``sink_slope=1.0`` match Ruhnau's
+    radiator heating curve; set ``sink_temperature=30.0, sink_slope=0.5`` for floor heating, or
+    ``sink_slope=0.0`` for a constant supply temperature.
     """
 
     rated_on: str
     temperature: str = "temperature"
     input: str = "electricity"
     output: str = "heat"
-    sink_temperature: float = 40.0
-    min_difference: float = 15.0
-    correction: float = 0.85
+    sink_temperature: float = Field(default=40.0, allow_inf_nan=False)
+    sink_slope: float = Field(default=1.0, ge=0.0, allow_inf_nan=False)
+    min_difference: float = Field(default=15.0, ge=0.0, le=90.0, allow_inf_nan=False)
+    correction: float = Field(default=0.85, gt=0.0, allow_inf_nan=False)
 
     def cop(self, outdoor: T) -> T:
         """Return the heat delivered per unit of electricity at an outdoor temperature."""
-        gap: Any = np.maximum(self.sink_temperature - 2 * outdoor, self.min_difference)
+        if not np.isfinite(np.asarray(outdoor)).all():
+            raise ValueError(f"{self.name}: outdoor temperature must be finite")
+        sink: Any = self.sink_temperature - self.sink_slope * outdoor
+        gap: Any = np.maximum(sink - outdoor, self.min_difference)
         if not np.all(gap <= 90.0):  # where the fitted parabola turns and would rise again
             raise ValueError(f"{self.name}: outdoor temperature too low for the COP formula")
         cop: T = self.correction * (6.08 - 0.09 * gap + 0.0005 * gap**2)
@@ -154,15 +162,24 @@ class ConversionBlock:
             raise ValueError(f"{machine.name}: availability must be finite and not negative")
 
         modes = list(machine.modes(Context(builder, region)))
-        if not modes or (len(modes) > 1 and len({m.name for m in modes} - {""}) < len(modes)):
+        if not modes or (
+            len(modes) > 1 and len({m.name.strip() for m in modes} - {""}) < len(modes)
+        ):
             raise ValueError(
                 f"{machine.name}: needs at least one mode, and unique names if several"
             )
 
+        resolved = [(mode, *_rated_flow(machine, mode)) for mode in modes]
+        rated_carriers = {rated_on for _, rated_on, _ in resolved}
+        if len(rated_carriers) > 1:
+            raise ValueError(
+                f"{machine.name}: modes have different outputs ({sorted(rated_carriers)}); "
+                "set rated_on to one shared carrier"
+            )
+
         links: list[str] = []
-        for mode in modes:
-            rated_on, rated = _rated_flow(machine, mode)
-            link = f"{name}_{mode.name}" if len(modes) > 1 else name
+        for mode, rated_on, rated in resolved:
+            link = f"{name}_{mode.name.strip()}" if len(modes) > 1 else name
             ports: dict[str, Any] = {}
             for i, (carrier, ratio) in enumerate(mode.outputs.items(), start=1):
                 ports[f"bus{i}"] = builder.ensure_bus(region, carrier)
@@ -183,7 +200,7 @@ class ConversionBlock:
                 p_nom_min=machine.p_nom_min * weight,
                 p_nom_max=_scale(machine.p_nom_max, weight),
                 p_max_pu=available / rated,
-                marginal_cost=machine.marginal_cost * rated,
+                marginal_cost=machine.marginal_cost * rated if machine.marginal_cost else 0.0,
                 # The modes are one machine: pay for it once.
                 capital_cost=0.0 if links else machine.annualized_capital_cost(),
                 **ports,
@@ -195,6 +212,9 @@ class ConversionBlock:
 
         for key in ("capex", "opex_fix", "marginal_cost", "lifetime", "wacc", "availability"):
             builder.record(name, key, getattr(machine, key), machine.source)
+        if isinstance(machine, HeatPump):
+            for key in ("sink_temperature", "sink_slope", "min_difference", "correction"):
+                builder.record(name, key, getattr(machine, key), machine.source)
         builder.record(name, "p_nom", machine.p_nom * weight, machine.source)
         builder.record(name, "p_nom_max", _scale(machine.p_nom_max, weight), machine.source)
 
@@ -207,11 +227,16 @@ class ConversionBlock:
                 links = n.meta.get("shared_capacity", {}).get(name)
                 if links is None:  # one mode: the limit of its link is enough
                     continue
+                extendable = n.links.loc[links, "p_nom_extendable"]
+                if extendable.nunique() > 1:
+                    raise ValueError(
+                        f"{name}: modes sharing capacity must all be extendable or all fixed"
+                    )
                 # input / p_max_pu is the capacity a mode uses. Where p_max_pu is 0 its input is 0.
                 limit = n.get_switchable_as_dense("Link", "p_max_pu")[links]
                 weight = (1 / limit.where(limit > 0)).fillna(0.0)
                 used = (model.variables["Link-p"].sel(name=links) * weight).sum("name")
-                if machine.p_nom_extendable:
+                if bool(extendable.iloc[0]):
                     size = model.variables["Link-p_nom"]
                     model.add_constraints(
                         used - size.sel(name=links[0], drop=True) <= 0,
@@ -223,8 +248,13 @@ class ConversionBlock:
                             name=f"Conversion-one-size-{other}",
                         )
                 else:
+                    p_noms = n.links.loc[links, "p_nom"]
+                    if p_noms.nunique() > 1:
+                        raise ValueError(
+                            f"{name}: fixed modes sharing capacity must have equal p_nom"
+                        )
                     model.add_constraints(
-                        used <= float(n.links.at[links[0], "p_nom"]),
+                        used <= float(p_noms.iloc[0]),
                         name=f"Conversion-shared-{name}",
                     )
 
@@ -236,6 +266,12 @@ def _rated_flow(machine: Conversion, mode: Mode) -> tuple[str, float | pd.Series
     for carrier, ratio in mode.outputs.items():
         if not np.isfinite(np.asarray(ratio)).all():
             raise ValueError(f"{machine.name}: {carrier!r} per {mode.input!r} must be finite")
+    first_carrier, first_ratio = next(iter(mode.outputs.items()))
+    if not np.all(np.asarray(first_ratio) >= 0):
+        raise ValueError(
+            f"{machine.name}: the first output ({first_carrier!r}) must be non-negative; "
+            "list the main output before any negative auxiliary inputs"
+        )
     rated_on = machine.rated_on
     if rated_on is None:
         if len(mode.outputs) > 1:

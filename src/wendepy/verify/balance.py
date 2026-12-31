@@ -417,9 +417,18 @@ def check(
             )
 
     for name, group in n.meta.get("shared_capacity", {}).items():
+        first = float(links.p_nom_opt[group[0]])
+        others = links.p_nom_opt[group[1:]]
+        judge(
+            "limits",
+            "modes with different capacities",
+            others - first,
+            _size(others, pd.Series(first, index=others.index)),
+            power_unit,
+        )
         limit = n.get_switchable_as_dense("Link", "p_max_pu")[group]
         used = (p["Link"][group] / limit.where(limit > 0)).sum(axis=1).to_frame(name)
-        size = pd.Series({name: float(links.p_nom_opt[group[0]])})
+        size = pd.Series({name: first})
         judge(
             "limits",
             "modes above their shared capacity",

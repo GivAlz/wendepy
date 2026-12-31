@@ -79,8 +79,8 @@ def test_boiler_is_sized_and_paid_per_unit_of_output() -> None:
 
 @pytest.mark.parametrize(("rated_on", "ok"), [("hydrogen", True), ("electricity", False)])
 def test_rated_on_decides_which_side_the_capacity_limits(rated_on: str, ok: bool) -> None:
-    electrolyser = Converter(
-        name="electrolyser",
+    electrolyzer = Converter(
+        name="electrolyzer",
         input="electricity",
         outputs={"hydrogen": 0.5},
         rated_on=rated_on,
@@ -88,7 +88,7 @@ def test_rated_on_decides_which_side_the_capacity_limits(rated_on: str, ok: bool
         p_nom_extendable=False,
     )
     # 10 of hydrogen needs 20 of electricity: too much for a machine of 10 on that side.
-    res = _solve(electrolyser, {"hydrogen": [10.0]}, {"electricity": 1.0})
+    res = _solve(electrolyzer, {"hydrogen": [10.0]}, {"electricity": 1.0})
     assert res.solve.ok is ok
 
 
@@ -107,11 +107,41 @@ def test_heat_pump_heat_follows_the_cop_if_rated_on_electricity() -> None:
     assert math.isclose(on_electricity.network.links.at["pump", "p_nom_opt"], 1.0)
     on_heat = _solve(pump("heat"), demands, {"electricity": 1.0}, temperature=weather)
     assert math.isclose(on_heat.network.links.at["pump", "p_nom_opt"], mild)
+    # Zero marginal cost does not create an all-zero time-varying marginal_cost column.
+    assert "pump" not in on_heat.network.links_t.marginal_cost.columns
+
+    # HeatPump parameters are recorded in provenance.
+    table = inputs(on_heat.network).set_index(["component", "parameter"])["value"]
+    assert table["pump", "sink_temperature"] == 40.0
+    assert table["pump", "sink_slope"] == 1.0
+    assert table["pump", "min_difference"] == 15.0
+    assert table["pump", "correction"] == 0.85
+
+    # Custom heating curves (floor heating and constant supply temperature).
+    floor = HeatPump(name="floor", rated_on="heat", sink_temperature=30.0, sink_slope=0.5)
+    assert math.isclose(float(floor.cop(0.0)), 0.85 * (6.08 - 0.09 * 30 + 0.0005 * 30**2))
+    dhw = HeatPump(name="dhw", rated_on="heat", sink_temperature=50.0, sink_slope=0.0)
+    assert math.isclose(float(dhw.cop(10.0)), 0.85 * (6.08 - 0.09 * 40 + 0.0005 * 40**2))
+
+    # Time-varying marginal_cost when rated_on="heat" and marginal_cost > 0.
+    priced = HeatPump(
+        name="pump", rated_on="heat", capex=1.0, lifetime=1.0, wacc=0.0, marginal_cost=2.0
+    )
+    res_priced = _solve(priced, demands, {"electricity": 10.0}, temperature=weather)
+    assert math.isclose(res_priced.cost, mild + 2.0 * (cold + mild) + 10.0 * 2.0)
 
     with pytest.raises(ValidationError, match="rated_on"):
         HeatPump(name="pump")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        HeatPump(name="pump", rated_on="electricity", correction=0.0)
+    with pytest.raises(ValidationError):
+        HeatPump(name="pump", rated_on="heat", min_difference=95.0)
+    with pytest.raises(ValidationError):
+        HeatPump(name="pump", rated_on="heat", sink_slope=-0.5)
     with pytest.raises(ValueError, match="too low"):
         pump("heat").cop(-30.0)
+    with pytest.raises(ValueError, match="finite"):
+        pump("heat").cop(math.nan)
 
 
 class FlexibleCHP(Conversion):
@@ -168,6 +198,12 @@ def test_modes_share_one_capacity_that_is_paid_once() -> None:
     assert n.buses.at["co2", "unit"] == "t/h"
     assert math.isclose(n.stores_t.e["air"].iloc[-1], 0.2 * 30.0)
 
+    # Tampering one mode's capacity without the other is caught by balance.check.
+    n.links.loc["chp_heat", "p_nom_opt"] = 50.0
+    with pytest.raises(RuntimeError, match="different capacities"):
+        balance.check(n)
+    n.links.loc["chp_heat", "p_nom_opt"] = 10.0
+
     # Shrink the plant, but let it run at double power in hours 1 and 2. Then each mode still fits
     # on its own in every hour, and only their sum in hour 3 is too much.
     n.links.loc[["chp_power", "chp_heat"], "p_nom_opt"] = 9.0
@@ -185,11 +221,62 @@ def test_shared_capacity_holds_when_fixed_and_after_an_edit_and_by_region() -> N
     n.loads_t.p_set.loc[[0, 1], :] = 0.0
     assert not builder.solve(n).solve.ok
 
+    # Toggling p_nom_extendable after build() works in both directions.
+    n.links.loc[["chp_power", "chp_heat"], "p_nom_extendable"] = True
+    res_ext = builder.solve(n)
+    assert res_ext.solve.ok
+    assert math.isclose(n.links.at["chp_power", "p_nom_opt"], 10.0)
+    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
+
+    n.links.loc[["chp_power", "chp_heat"], "p_nom_extendable"] = False
+    n.links.loc[["chp_power", "chp_heat"], "p_nom"] = 10.0
+    assert builder.solve(n).solve.ok
+
+    # Inconsistent edits across modes are rejected.
+    n.links.loc["chp_heat", "p_nom"] = 5.0
+    with pytest.raises(ValueError, match="equal p_nom"):
+        builder.solve(n)
+    n.links.loc["chp_heat", "p_nom_extendable"] = True
+    with pytest.raises(ValueError, match="all be extendable or all fixed"):
+        builder.solve(n)
+
     regions = RegionGraph(nodes=("a", "b"), weights={"a": 0.25, "b": 0.75})
     builder, n = _chp(regions)
     assert builder.solve(n).solve.ok
     assert math.isclose(n.links.at["a:chp_heat", "p_nom_opt"], 2.5)
     assert math.isclose(n.links.at["b:chp_heat", "p_nom_opt"], 7.5)
+
+
+def test_shared_capacity_rated_on_output_with_zero_availability() -> None:
+    profiles = pd.DataFrame(
+        {"el": [5.0, 0.0, 3.5], "th": [2.0, 0.0, 4.0], "ready": [0.5, 0.0, 1.0]}
+    )
+    builder = ModelBuilder(snapshots=range(3), profiles=profiles, units={"co2": "t/h"})
+    gas = TechnologySpec(
+        name="gas", carrier="gas", p_nom=99.0, p_nom_extendable=False, marginal_cost=1.0
+    )
+    demands = [
+        DemandSpec(name="el", profile="el"),
+        DemandSpec(name="th", carrier="heat", profile="th"),
+    ]
+    builder.add(PowerBlock(technologies=[gas], demands=demands)).add(Atmosphere())
+    chp = FlexibleCHP(
+        name="chp",
+        rated_on="electricity",
+        availability="ready",
+        capex=3.0,
+        lifetime=1.0,
+        wacc=0.0,
+    )
+    builder.add(ConversionBlock(conversions=[chp]))
+    n = builder.build()
+    res = builder.solve(n)
+    assert res.solve.ok
+    assert all(ratio <= 1.0 for ratio in res.checks.values())
+    # Hour 0 needs 5.0 electricity at availability 0.5 -> rated electrical capacity = 10.0.
+    # Hour 2 needs 3.5 electricity (2.5 from power mode + 1.0 from heat mode) at availability 1.0.
+    assert math.isclose(n.links.at["chp_power", "p_nom_opt"], 10.0)
+    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
 
 
 def test_availability_limits_the_rated_flow() -> None:
@@ -219,6 +306,7 @@ def test_negative_ratio_is_a_further_input() -> None:
         ({"outputs": {"heat": 0.0}}, "above 0"),
         ({"outputs": {"heat": math.nan}}, "finite"),
         ({"outputs": {"gas": 0.5}}, "differ from its input"),
+        ({"outputs": {"electricity": -0.25, "heat": 0.5}, "rated_on": "heat"}, "first output"),
         ({"outputs": {"heat": 0.5}, "availability": -1.0}, "availability"),
     ],
 )
@@ -229,12 +317,32 @@ def test_impossible_machines_are_refused(fields: dict[str, Any], message: str) -
         builder.build()
 
 
-def test_several_modes_need_unique_names() -> None:
+def test_several_modes_need_unique_names_and_one_rated_carrier() -> None:
     class Unnamed(Conversion):
         def modes(self, ctx: Context) -> Sequence[Mode]:
-            return [Mode("gas", {"heat": 0.5}), Mode("oil", {"heat": 0.4})]
+            return [Mode("gas", {"heat": 0.5}, name=" "), Mode("oil", {"heat": 0.4}, name="oil")]
 
     builder = ModelBuilder(snapshots=range(1))
     builder.add(ConversionBlock(conversions=[Unnamed(name="burner")]))
     with pytest.raises(ValueError, match="unique names"):
         builder.build()
+
+    class MixedOutputs(Conversion):
+        def modes(self, ctx: Context) -> Sequence[Mode]:
+            return [
+                Mode("electricity", {"heat": 3.0}, name="heat"),
+                Mode("electricity", {"co2": 0.5}, name="dac"),
+            ]
+
+    builder = ModelBuilder(snapshots=range(1), units={"co2": "t/h"})
+    builder.add(ConversionBlock(conversions=[MixedOutputs(name="mixed")]))
+    with pytest.raises(ValueError, match="different outputs"):
+        builder.build()
+
+
+def test_carrier_units_do_not_collide_with_reserved_unit_keys() -> None:
+    machine = Converter(name="conv", input="energy", outputs={"money": 1.0}, capex=1.0)
+    builder = ModelBuilder(snapshots=range(1), units={"power": "kW", "energy": "kWh", "co2": "t/h"})
+    n = builder.add(ConversionBlock(conversions=[machine])).build()
+    assert n.buses.at["energy", "unit"] == "kW"
+    assert n.buses.at["money", "unit"] == "kW"
