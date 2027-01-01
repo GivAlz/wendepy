@@ -174,6 +174,101 @@ def test_each_period_gets_the_full_limit(per: Any, gas: float) -> None:
     assert math.isclose(_value(res, "Generator", "gas"), gas)
 
 
+QUARTERS = pd.DatetimeIndex(["2025-02-01", "2025-05-01", "2025-05-02", "2025-08-01"])
+WATER = {"2025Q3": 1.0, "2025Q1": 4.0, "2025Q2": 9.0}  # in any order
+
+
+def _water(**fields: Any) -> Limit:
+    bounds = {"at_most": WATER, "per": "quarter", **fields}
+    return Limit.model_validate({"name": "water", "energy": {"gas": 1.0}, **bounds})
+
+
+@pytest.mark.parametrize(
+    ("fields", "gas"),
+    [
+        ({}, 14.0),
+        ({"at_most": None, "equal_to": WATER}, 14.0),
+        ({"at_least": {"2025Q1": 1.0, "2025Q2": 2.0, "2025Q3": 1.0}}, 14.0),
+        ({"at_least": 1.0}, 14.0),
+        ({"energy": {"oil": 1.0}, "at_most": None, "at_least": WATER}, 80.0 - 14.0),
+    ],
+)
+def test_one_number_for_each_period(fields: dict[str, Any], gas: float, tmp_path: Path) -> None:
+    builder = ModelBuilder(snapshots=QUARTERS, snapshot_weightings=2.0).add(*GAS_AND_OIL)
+    n = builder.add(_water(**fields)).build()
+    res = builder.solve(n)
+    assert res.solve.ok
+    assert all(ratio <= 1.0 for ratio in res.checks.values())
+    # The load is 10 for 8 hours, which is more than WATER in every quarter: 4, 9 and 1.
+    assert math.isclose(_value(res, "Generator", "gas"), gas)
+
+    n.export_to_netcdf(str(tmp_path / "n.nc"))
+    n = pypsa.Network(str(tmp_path / "n.nc"))
+    balance.check(n)
+    # Moving energy from one quarter to another keeps the total, but breaks the limit.
+    shift = pd.Series([1.0, 0.0, 0.0, -1.0], index=n.snapshots)
+    for sign in (1.0, -1.0):
+        moved = n.copy()
+        moved.generators_t.p["gas"] += sign * shift
+        moved.generators_t.p["oil"] -= sign * shift
+        with pytest.raises(RuntimeError, match="limit 'water'"):
+            balance.check(moved)
+
+
+@pytest.mark.parametrize("bound", ["at_most", "at_least", "equal_to"])
+def test_every_period_of_the_run_needs_a_number(bound: str) -> None:
+    no_third = {"2025Q1": 1.0, "2025Q2": 1.0}
+    for numbers, message in (
+        (no_third, r"missing: \['2025Q3'\], not in the run: \[\]"),
+        ({**WATER, "2025-Q4": 1.0}, r"missing: \[\], not in the run: \['2025-Q4'\]"),
+        ({}, "missing"),
+    ):
+        limit = _water(**{"at_most": None, bound: numbers})
+        with pytest.raises(ValueError, match=f"'water': {bound} .*{message}"):
+            ModelBuilder(snapshots=QUARTERS).add(*GAS_AND_OIL, limit).build()
+
+    # The check after the solve does not rely on that.
+    builder = ModelBuilder(snapshots=QUARTERS).add(*GAS_AND_OIL)
+    n = builder.add(_water(at_most=100.0)).build()
+    builder.solve(n)
+    n.meta["limits"]["water"].update({"at_most": None, bound: no_third})
+    with pytest.raises(RuntimeError, match="limit 'water'"):
+        balance.check(n)
+
+
+def test_one_number_for_each_period_with_sizes_and_inactive_parts() -> None:
+    def build(**fields: Any) -> tuple[ModelBuilder, Any]:
+        wind = Supply(name="wind", capex=1.0, lifetime=1.0, wacc=0.0)
+        builder = ModelBuilder(snapshots=QUARTERS, snapshot_weightings=1000.0)
+        builder.add(*GAS_AND_OIL, wind)
+        n = builder.add(_water(**fields)).build()
+        n.generators.loc["gas", "active"] = False
+        return builder, n
+
+    # Only the capacity is left, and it must fit the smallest number: 1 of wind, 9 of oil.
+    builder, n = build(capacity={"wind": 1.0})
+    res = builder.solve(n)
+    assert math.isclose(res.cost, 1.0 + 4000 * 9 * 30.0)
+    # A sum of sizes is not divided by the hours of the period, as it is no energy.
+    assert n.meta["ranges"]["matrix"]["min"] >= 0.1
+
+    # Nothing is left. A maximum always holds, a minimum never does.
+    builder, n = build()
+    assert all(ratio <= 1.0 for ratio in builder.solve(n).checks.values())
+    # The check looks at every period of the run, whichever numbers there are.
+    row = n.meta["limits"]["water"]
+    for bounds in (
+        {"at_most": {"2025Q1": 4.0}},
+        {"at_least": {"2025Q1": 0.0}, "at_most": {**WATER, "2025Q3": -1.0}},
+    ):
+        row.update(bounds)
+        with pytest.raises(RuntimeError, match=r"limit 'water'.*2025Q"):
+            balance.check(n)
+    builder, n = build(at_most=None, at_least={**WATER, "2025Q1": 0.0})
+    with pytest.raises(ValueError, match="nothing is free to vary"):
+        builder.solve(n)
+
+
 def test_a_yearly_limit_is_in_the_range_of_the_other_numbers() -> None:
     limit = Limit(name="gas", energy={"gas": 1.0}, at_most=60_000.0)
     with warnings.catch_warnings():
@@ -521,6 +616,11 @@ def test_bounds_of_the_user_are_recorded() -> None:
     assert table["ref"]["gas", "at_most"] == "page 3"
     assert not any("max_hours" in str(component) for component, _ in table.index)
 
+    builder = ModelBuilder(snapshots=QUARTERS).add(*GAS_AND_OIL, _water(source=source))
+    table = inputs(builder.build()).set_index(["component", "parameter"])
+    assert table["value"]["water", "at_most 2025Q2"] == 9.0
+    assert table["ref"]["water", "at_most 2025Q2"] == "page 3"
+
 
 @pytest.mark.parametrize(
     "fields",
@@ -536,6 +636,11 @@ def test_bounds_of_the_user_are_recorded() -> None:
         {"equal_to": 1.0},
         {"energy": {}, "capacity": {"gas": 1.0}, "per": "day"},
         {"per": "week"},
+        {"at_most": {"2025Q1": 1.0}},
+        {"at_most": {"2025Q1": 1.0}, "per": "hour"},
+        {"at_most": {"2025Q1": math.nan}, "per": "quarter"},
+        {"at_most": {"2025Q1": 1.0}, "at_least": 2.0, "per": "quarter"},
+        {"at_most": {"2025Q1": 9.0, "2025Q2": 1.0}, "at_least": {"2025Q2": 2.0}, "per": "quarter"},
     ],
 )
 def test_impossible_limits_are_refused(fields: dict[str, Any]) -> None:

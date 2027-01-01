@@ -399,24 +399,30 @@ def check(
             else:  # positive whether it goes in or out, unless the link itself runs backwards
                 amount = _solved(n, n.links_t[what], pd.Index([component]))[component].abs()
                 flows.append(factor * np.copysign(amount, p["Link"][component]))
-        parts = pd.DataFrame(0.0, index=["the whole run"], columns=[0])
+        bounds = {key: row[key] for key in ("at_least", "at_most", "equal_to")}
+        period = (
+            pd.Index(["the whole run"] * len(n.snapshots))
+            if row["per"] in (None, "hour")
+            else pd.DatetimeIndex(n.snapshots)
+            .tz_localize(None)
+            .to_period(row["per"][0].upper())  # D, M, Q or Y
+            .astype(str)
+        )
+        parts = pd.DataFrame(0.0, index=period.unique(), columns=[0])
         length: pd.Series[Any] | float = 1.0
         if flows:
             parts = pd.concat(flows, axis=1, ignore_index=True)
         if flows and row["per"] != "hour":
-            period = (
-                pd.Series("the whole run", index=n.snapshots)
-                if row["per"] is None
-                else pd.DatetimeIndex(n.snapshots)
-                .tz_localize(None)
-                .to_period(row["per"][0].upper())  # D, M, Q or Y
-            )
             parts = parts.mul(hours, axis=0).groupby(period).sum()
             length = hours.groupby(period).sum()
         total = parts.sum(axis=1) + sum(sizes)
-        low, high = row["at_least"], row["at_most"]
-        if row["equal_to"] is not None:
-            low = high = row["equal_to"]
+        low, high, exact = (
+            # A period without a number gives nan, which fails below.
+            pd.Series(x, dtype=float).reindex(total.index) if isinstance(x, dict) else x
+            for x in bounds.values()
+        )
+        if exact is not None:
+            low = high = exact
         below = (low - total).clip(lower=0) if low is not None else 0.0 * total
         above = (total - high).clip(lower=0) if high is not None else 0.0 * total
         judge(

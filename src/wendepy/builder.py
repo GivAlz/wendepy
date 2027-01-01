@@ -319,6 +319,8 @@ class ModelBuilder:
         aligned = series.reindex(self.snapshots)
         if aligned.isna().any():
             raise ValueError(f"Profile {key!r} for region {region!r} has missing snapshot values")
+        if aligned.isin([math.inf, -math.inf]).any():
+            raise ValueError(f"Profile {key!r} for region {region!r} has infinite values")
         return aligned
 
     def record(

@@ -57,11 +57,7 @@ class Conversion(Asset):
     def add_to(self, ctx: Context) -> None:
         """Add one link, sized on the ``rated_on`` carrier."""
         name = ctx.name(self.name)
-        available: float | pd.Series[Any] = (
-            ctx.profile(self.availability)
-            if isinstance(self.availability, str)
-            else self.availability
-        )
+        available = ctx.hourly(self.availability)
         if not (np.isfinite(np.asarray(available)).all() and (np.asarray(available) >= 0).all()):
             raise ValueError(f"{self.name}: availability must be finite and not negative")
 
@@ -92,7 +88,9 @@ class Conversion(Asset):
             p_nom_min=self.p_nom_min,
             p_nom_max=self.p_nom_max,
             p_max_pu=available / rated,
-            marginal_cost=self.marginal_cost * rated if self.marginal_cost else 0.0,
+            marginal_cost=(
+                0.0 if self.marginal_cost == 0.0 else ctx.hourly(self.marginal_cost) * rated
+            ),
             capital_cost=self.annualized_capital_cost(),
             **ports,
         )
@@ -151,7 +149,7 @@ class Converter(Conversion):
 
     def ratios(self, ctx: Context) -> Mapping[str, float | pd.Series[Any]]:
         """Return the outputs, with profile names replaced by their hourly values."""
-        return {k: ctx.profile(v) if isinstance(v, str) else v for k, v in self.outputs.items()}
+        return {k: ctx.hourly(v) for k, v in self.outputs.items()}
 
 
 class HeatPump(Conversion):

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, get_args
 
 import linopy
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from wendepy import econ
 from wendepy.limits import Limit
@@ -51,6 +51,10 @@ class Context:
     def profile(self, key: str) -> pd.Series[Any]:
         """Return an hourly profile, preferring the one of this region (``region:key``)."""
         return self.builder.profile(self.region, key)
+
+    def hourly(self, value: float | str) -> float | pd.Series[Any]:
+        """Return a setting that is a number or the name of a profile: the number, or the values."""
+        return self.profile(value) if isinstance(value, str) else value
 
     def add(self, *parts: Element | Limit) -> None:
         """Add elements to this region only, as the parts of another element.
@@ -173,11 +177,15 @@ def _mentions_amount(annotation: Any) -> bool:
 
 
 class Asset(Element):
-    """What everything with a size and a price has in common."""
+    """What everything with a size and a price has in common.
+
+    ``marginal_cost`` is paid per unit of energy: a number, or the name of an hourly profile such as
+    a tariff.
+    """
 
     capex: float = Field(default=0.0, ge=0.0)
     opex_fix: float = Field(default=0.0, ge=0.0)
-    marginal_cost: float = 0.0
+    marginal_cost: FiniteFloat | str = 0.0
     lifetime: float = Field(default=25.0, gt=0.0)
     wacc: float = Field(default=0.07, ge=0.0)
     p_nom: Amount = Field(default=0.0, ge=0.0)
