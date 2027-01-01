@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for wendepy.specs."""
 
@@ -7,12 +7,12 @@ import math
 import pytest
 from pydantic import ValidationError
 
-from wendepy import DemandSpec, RegionGraph, Source, StorageSpec, TechnologySpec, econ
+from wendepy import Demand, RegionGraph, Source, Storage, Supply, econ
 
 
 def test_technology_spec_annualized_cost_and_validation() -> None:
     src = Source(dataset="example", ref="table-1")
-    tech = TechnologySpec(
+    tech = Supply(
         name="solar",
         capex=600.0,
         opex_fix=12.0,
@@ -25,15 +25,15 @@ def test_technology_spec_annualized_cost_and_validation() -> None:
     assert tech.source == src
 
     with pytest.raises(ValidationError):
-        TechnologySpec(name="bad", capex=-1.0)
+        Supply(name="bad", capex=-1.0)
     with pytest.raises(ValidationError):
-        TechnologySpec(name="bad", p_nom_min=10.0, p_nom_max=5.0)
+        Supply(name="bad", p_nom_min=10.0, p_nom_max=5.0)
     with pytest.raises(ValidationError):
-        TechnologySpec(name="   ")
+        Supply(name="   ")
 
 
 def test_storage_and_demand_spec_validation() -> None:
-    storage = StorageSpec(
+    storage = Storage(
         name="battery",
         capex_energy=200.0,
         opex_fix_energy=2.0,
@@ -50,13 +50,13 @@ def test_storage_and_demand_spec_validation() -> None:
     assert math.isclose(storage.annualized_power_cost(), 150.0 / 15.0 + 5.0)
 
     with pytest.raises(ValidationError):
-        StorageSpec(name="bad", efficiency_charge=1.2)
+        Storage(name="bad", efficiency_charge=1.2)
     with pytest.raises(ValidationError):
-        StorageSpec(name="bad", standing_loss=1.0)
+        Storage(name="bad", standing_loss=1.0)
     with pytest.raises(ValidationError):
-        StorageSpec(name="bad", max_hours=0.0)
+        Storage(name="bad", max_hours=0.0)
     with pytest.raises(ValidationError):
-        DemandSpec(name="bad", value=-1.0)
+        Demand(name="bad", value=-1.0)
 
 
 def test_region_graph_single_and_multi_node() -> None:

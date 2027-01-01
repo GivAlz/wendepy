@@ -14,15 +14,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from wendepy import Block, DemandSpec, Limit, ModelBuilder, SinkSpec, StorageSpec, TechnologySpec
-from wendepy.blocks import (
+from wendepy import (
+    Block,
     Context,
-    Conversion,
-    ConversionBlock,
+    Converter,
+    Demand,
     HeatPump,
-    Mode,
-    PowerBlock,
-    StorageBlock,
+    Limit,
+    ModelBuilder,
+    Piece,
+    Sink,
+    Storage,
+    Supply,
 )
 
 
@@ -52,26 +55,26 @@ def _long_rows(model: linopy.Model, snapshots: int) -> int:
     return count
 
 
-class TwoModes(Conversion):
-    """A plant that makes electricity or heat."""
+class TwoModes(Piece):
+    """A plant that makes electricity or heat, in any mix."""
 
-    def modes(self, ctx: Context) -> Sequence[Mode]:
-        return [
-            Mode("gas", {"electricity": 0.5}, name="power"),
-            Mode("gas", {"heat": 0.9}, name="heat"),
-        ]
+    def add_to(self, ctx: Context) -> None:
+        ctx.add(Supply(name=self.name, carrier="capacity", capex=100.0))
+        for carrier, ratio in (("electricity", 0.5), ("heat", 0.9)):
+            outputs: dict[str, float | str] = {carrier: ratio, "capacity": -1.0}
+            name = f"{self.name}_{carrier}"
+            ctx.add(Converter(name=name, input="gas", outputs=outputs, rated_on="gas"))
 
 
 def _count(blocks: Sequence[Block], days: int) -> int:
     snapshots = pd.date_range("2025-01-01", periods=24 * days, freq="h")
     profiles = pd.DataFrame({"temperature": 5.0 + np.arange(24 * days) % 24 / 3}, index=snapshots)
     builder = ModelBuilder(snapshots=snapshots, profiles=profiles)
-    gas = TechnologySpec(name="gas", carrier="gas", marginal_cost=1.0)
-    grid = TechnologySpec(name="grid", marginal_cost=9.0)
-    load = DemandSpec(name="load", value=1.0)
-    builder.add(PowerBlock(technologies=[gas, grid], demands=[load]))
-    for block in blocks:
-        builder.add(block)
+    gas = Supply(name="gas", carrier="gas", marginal_cost=1.0)
+    grid = Supply(name="grid", marginal_cost=9.0)
+    load = Demand(name="load", value=1.0)
+    builder.add(gas, grid, load)
+    builder.add(*blocks)
     return _long_rows(builder.build().model, 24 * days)
 
 
@@ -81,14 +84,14 @@ PER_DAY = Limit(name="grid", energy={"grid": 1.0}, at_most=5.0, per="day")
 @pytest.mark.parametrize(
     "blocks",
     [
-        [StorageBlock(storages=[StorageSpec(name="battery", max_hours=4.0)])],
-        [ConversionBlock(conversions=[HeatPump(name="pump", rated_on="heat")])],
-        [ConversionBlock(conversions=[TwoModes(name="plant", rated_on="gas")])],
-        [PowerBlock(sinks=[SinkSpec(name=s, e_sum_max=5.0) for s in ("a", "b")])],
+        [Storage(name="battery", max_hours=4.0)],
+        [HeatPump(name="pump", rated_on="heat")],
+        [TwoModes(name="plant")],
+        [*(Sink(name=s, e_sum_max=5.0) for s in ("a", "b"))],
         [Limit(name="run", energy={"grid": 1.0}, capacity={"gas": 1.0}, at_most=5.0)],
         [Limit(name="hour", energy={"grid": 1.0}, at_most=5.0, per="hour")],
     ],
-    ids=["battery", "heat pump", "modes", "yearly sinks", "limit per run", "limit per hour"],
+    ids=["battery", "heat pump", "two modes", "yearly sinks", "limit per run", "limit per hour"],
 )
 def test_long_rows_do_not_grow_with_the_snapshots(blocks: Sequence[Block]) -> None:
     assert _count(blocks, days=1) == _count(blocks, days=2)

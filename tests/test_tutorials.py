@@ -1,11 +1,16 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Smoke tests ensuring shipped tutorials stay runnable, well-scaled, and verified."""
 
 import importlib.util
+import logging
+import math
+import re
 import warnings
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 from wendepy import inputs, verify
 
@@ -18,6 +23,38 @@ def _load_tutorial(name: str, path: Path) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_step_00_readme_shows_what_the_script_does(capsys: pytest.CaptureFixture[str]) -> None:
+    folder = TUTORIALS_DIR / "step-00-how-wendepy-thinks"
+    try:
+        module = _load_tutorial("step_00", folder / "run.py")
+    finally:
+        logging.disable(logging.NOTSET)  # the script silences the solver
+    printed = capsys.readouterr().out
+    script = (folder / "run.py").read_text(encoding="utf-8")
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+
+    # Every block of code and output in the text is in the script, in the same order.
+    for language, text in (("python", script), ("text", printed)):
+        blocks = re.findall(rf"```{language}\n(.*?)```", readme, flags=re.DOTALL)
+        assert len(blocks) >= 6
+        position = 0
+        for block in blocks:
+            assert block in text[position:], block
+            position = text.index(block, position) + len(block)
+
+    # The answers to the exercises.
+    def cost(solar: float = 30.0, **battery: float) -> float:
+        pieces = [
+            module.solar.model_copy(update={"p_nom": solar}),
+            module.battery.model_copy(update=battery),
+        ]
+        return float(module.solve(*pieces, module.diesel, module.village).cost)
+
+    assert math.isclose(cost(e_nom=12.0), 0.0, abs_tol=1e-9)
+    assert math.isclose(cost(efficiency_discharge=0.5), 15.0)
+    assert math.isclose(cost(solar=12.0), 16.0)
 
 
 def test_step_01_house_solar_tutorial() -> None:

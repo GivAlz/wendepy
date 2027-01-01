@@ -1,26 +1,29 @@
 # SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for machines and wendepy.blocks.conversion, against cases solved by hand."""
+"""Tests for wendepy.pieces.conversion, against cases solved by hand."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping
 from typing import Any
 
 import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from wendepy import DemandSpec, ModelBuilder, RegionGraph, Results, TechnologySpec, inputs
-from wendepy.blocks import (
+from wendepy import (
+    Asset,
     Context,
     Conversion,
-    ConversionBlock,
     Converter,
+    Demand,
     HeatPump,
-    Mode,
-    PowerBlock,
+    ModelBuilder,
+    Piece,
+    RegionGraph,
+    Results,
+    Supply,
+    inputs,
 )
-from wendepy.verify import balance
 
 
 def _solve(
@@ -34,23 +37,19 @@ def _solve(
     frame = pd.DataFrame({**{f"{k} demand": v for k, v in demands.items()}, **profiles})
     builder = ModelBuilder(snapshots=range(hours), profiles=frame, units={"co2": "t/h"})
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(
-                    name=f"{carrier} supply",
-                    carrier=carrier,
-                    p_nom=1000.0,
-                    p_nom_extendable=False,
-                    marginal_cost=price,
-                )
-                for carrier, price in prices.items()
-            ],
-            demands=[
-                DemandSpec(name=f"{k} load", carrier=k, profile=f"{k} demand") for k in demands
-            ],
-        )
+        *(
+            Supply(
+                name=f"{carrier} supply",
+                carrier=carrier,
+                p_nom=1000.0,
+                p_nom_extendable=False,
+                marginal_cost=price,
+            )
+            for carrier, price in prices.items()
+        ),
+        *(Demand(name=f"{k} load", carrier=k, profile=f"{k} demand") for k in demands),
     )
-    builder.add(ConversionBlock(conversions=[machine]))
+    builder.add(machine)
     result = builder.solve(builder.build())
     if result.solve.ok:
         assert all(ratio <= 1.0 for ratio in result.checks.values())
@@ -144,151 +143,104 @@ def test_heat_pump_heat_follows_the_cop_if_rated_on_electricity() -> None:
         pump("heat").cop(math.nan)
 
 
-class FlexibleCHP(Conversion):
-    """A plant that shifts between electricity and heat: a subclass as a user would write it."""
+class FlexibleCHP(Asset):
+    """A plant that shifts between electricity and heat: two ways to use one capacity."""
 
-    def modes(self, ctx: Context) -> Sequence[Mode]:
-        return [
-            Mode("gas", {"electricity": 0.5, "heat": 0.2, "co2": 0.2}, name="power"),
-            Mode("gas", {"electricity": 0.2, "heat": 0.6, "co2": 0.2}, name="heat"),
-        ]
+    availability: str | None = None
+
+    def add_to(self, ctx: Context) -> None:
+        capacity = f"{self.name} capacity"
+        ctx.add(
+            Supply(
+                name=self.name,
+                carrier=capacity,
+                profile=self.availability,
+                **self.model_dump(include=set(Asset.model_fields) - {"name", "source"}),
+            )
+        )
+        for way, electricity, heat in (("power", 0.5, 0.2), ("heat", 0.2, 0.6)):
+            outputs: dict[str, float | str] = {"electricity": electricity, "heat": heat}
+            outputs |= {"co2": 0.2, capacity: -1.0}
+            ctx.add(
+                Converter(name=f"{self.name}_{way}", input="gas", outputs=outputs, rated_on="gas")
+            )
 
 
-class Atmosphere:
+class Atmosphere(Piece):
     """Takes any amount of CO2."""
 
-    def add_components(self, builder: ModelBuilder) -> None:
-        for region in builder.regions.nodes:
-            bus = builder.ensure_bus(region, "co2")
-            name = builder.component_name(region, "air")
-            builder.network.add("Store", name, bus=bus, e_nom=1e4)
-
-    def add_constraints(self, builder: ModelBuilder, model: Any) -> None:
-        pass
+    def add_to(self, ctx: Context) -> None:
+        ctx.builder.add_component("Store", ctx.name(self.name), bus=ctx.bus("co2"), e_nom=1e4)
 
 
-def _chp(regions: RegionGraph | None = None, **size: Any) -> tuple[ModelBuilder, Any]:
-    profiles = pd.DataFrame({"el": [5.0, 2.0, 3.5], "th": [2.0, 6.0, 4.0]})
+def _chp(regions: RegionGraph | None = None, **settings: Any) -> tuple[ModelBuilder, Any]:
+    profiles = pd.DataFrame({"el": [5.0, 2.0, 3.5], "th": [2.0, 6.0, 4.0], "half": [1.0, 1.0, 0.5]})
     builder = ModelBuilder(
         snapshots=range(3), profiles=profiles, regions=regions, units={"co2": "t/h"}
     )
-    gas = TechnologySpec(
-        name="gas", carrier="gas", p_nom=99.0, p_nom_extendable=False, marginal_cost=1.0
-    )
+    gas = Supply(name="gas", carrier="gas", p_nom=99.0, p_nom_extendable=False, marginal_cost=1.0)
     demands = [
-        DemandSpec(name="el", profile="el"),
-        DemandSpec(name="th", carrier="heat", profile="th"),
+        Demand(name="el", profile="el"),
+        Demand(name="th", carrier="heat", profile="th"),
     ]
-    builder.add(PowerBlock(technologies=[gas], demands=demands)).add(Atmosphere())
-    chp = FlexibleCHP(name="chp", rated_on="gas", capex=3.0, lifetime=1.0, wacc=0.0, **size)
-    builder.add(ConversionBlock(conversions=[chp]))
+    builder.add(gas, *demands).add(Atmosphere(name="air"))
+    chp = FlexibleCHP(name="chp", capex=3.0, lifetime=1.0, wacc=0.0, **settings)
+    builder.add(chp)
     return builder, builder.build()
 
 
-def test_modes_share_one_capacity_that_is_paid_once() -> None:
+def test_two_ways_share_one_capacity_that_is_paid_once() -> None:
     builder, n = _chp()
     res = builder.solve(n)
-    # Hours 1 and 2 are the two pure modes, hour 3 is half of each: 10 of gas in every hour.
+    # Hours 1 and 2 are the two pure ways, hour 3 is half of each: 10 of gas in every hour.
     assert res.solve.ok
     assert all(ratio <= 1.0 for ratio in res.checks.values())
     assert [round(x, 6) for x in n.links_t.p0["chp_power"]] == [10.0, 0.0, 5.0]
     assert [round(x, 6) for x in n.links_t.p0["chp_heat"]] == [0.0, 10.0, 5.0]
-    assert math.isclose(n.links.at["chp_power", "p_nom_opt"], 10.0)
+    assert math.isclose(n.generators.at["chp", "p_nom_opt"], 10.0)
     assert math.isclose(res.cost, 3.0 * 10.0 + 30.0)
     assert n.buses.at["co2", "unit"] == "t/h"
     assert math.isclose(n.stores_t.e["air"].iloc[-1], 0.2 * 30.0)
 
-    # Tampering one mode's capacity without the other is caught by balance.check.
-    n.links.loc["chp_heat", "p_nom_opt"] = 50.0
-    with pytest.raises(RuntimeError, match="same capacity"):
-        balance.check(n)
-    n.links.loc["chp_heat", "p_nom_opt"] = 10.0
 
-    # Shrink the plant, but let it run at double power in hours 1 and 2. Then each mode still fits
-    # on its own in every hour, and only their sum in hour 3 is too much.
-    n.links.loc[["chp_power", "chp_heat"], "p_nom_opt"] = 9.0
-    for link in ("chp_power", "chp_heat"):
-        n.links_t.p_max_pu[link] = [2.0, 2.0, 1.0]
-    with pytest.raises(RuntimeError, match="modes share one capacity"):
-        balance.check(n)
+def test_shared_capacity_follows_a_profile_an_edit_and_the_region() -> None:
+    # Half of the plant is out in hour 3, which needs 5 of gas in each of the two ways.
+    builder, n = _chp(availability="half")
+    assert builder.solve(n).solve.ok
+    assert math.isclose(n.generators.at["chp", "p_nom_opt"], 20.0)
 
-
-def test_shared_capacity_holds_when_fixed_and_after_an_edit_and_by_region() -> None:
     builder, n = _chp(p_nom=10.0, p_nom_extendable=False)
     assert builder.solve(n).solve.ok
-    # Each mode alone would still fit in hour 3 (5 of gas each), but not both together.
-    n.links.loc[["chp_power", "chp_heat"], "p_nom"] = 9.9
+    # Each way alone would still fit in hour 3 (5 of gas each), but not both together.
+    n.generators.loc["chp", "p_nom"] = 9.9
     n.loads_t.p_set.loc[[0, 1], :] = 0.0
     assert not builder.solve(n).solve.ok
 
-    # Toggling p_nom_extendable after build() works in both directions.
-    n.links.loc[["chp_power", "chp_heat"], "p_nom_extendable"] = True
-    res_ext = builder.solve(n)
-    assert res_ext.solve.ok
-    assert math.isclose(n.links.at["chp_power", "p_nom_opt"], 10.0)
-    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
-
-    n.links.loc[["chp_power", "chp_heat"], "p_nom_extendable"] = False
-    n.links.loc[["chp_power", "chp_heat"], "p_nom"] = 10.0
+    # Without one way, the plant still runs the other.
+    builder, n = _chp(p_nom=10.0, p_nom_extendable=False)
+    n.loads_t.p_set["el"], n.loads_t.p_set["th"] = 5.0, 2.0
+    n.links.loc["chp_heat", "active"] = False
     assert builder.solve(n).solve.ok
-
-    # Different fixed sizes are rejected. A mode that is free takes the size of the fixed one.
-    n.links.loc["chp_heat", "p_nom"] = 5.0
-    with pytest.raises(ValueError, match="chp_heat: same capacity as chp_power"):
-        builder.solve(n)
-    n.links.loc["chp_heat", "p_nom_extendable"] = True
-    assert builder.solve(n).solve.ok
-    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
+    assert [round(x, 6) for x in n.links_t.p0["chp_power"]] == [10.0, 10.0, 10.0]
 
     regions = RegionGraph(nodes=("a", "b"), weights={"a": 0.25, "b": 0.75})
     builder, n = _chp(regions)
     assert builder.solve(n).solve.ok
-    assert math.isclose(n.links.at["a:chp_heat", "p_nom_opt"], 2.5)
+    assert math.isclose(n.generators.at["a:chp", "p_nom_opt"], 2.5)
     assert math.isclose(n.links.at["b:chp_heat", "p_nom_opt"], 7.5)
-
-
-def test_shared_capacity_rated_on_output_with_zero_availability() -> None:
-    profiles = pd.DataFrame(
-        {"el": [5.0, 0.0, 3.5], "th": [2.0, 0.0, 4.0], "ready": [0.5, 0.0, 1.0]}
-    )
-    builder = ModelBuilder(snapshots=range(3), profiles=profiles, units={"co2": "t/h"})
-    gas = TechnologySpec(
-        name="gas", carrier="gas", p_nom=99.0, p_nom_extendable=False, marginal_cost=1.0
-    )
-    demands = [
-        DemandSpec(name="el", profile="el"),
-        DemandSpec(name="th", carrier="heat", profile="th"),
-    ]
-    builder.add(PowerBlock(technologies=[gas], demands=demands)).add(Atmosphere())
-    chp = FlexibleCHP(
-        name="chp",
-        rated_on="electricity",
-        availability="ready",
-        capex=3.0,
-        lifetime=1.0,
-        wacc=0.0,
-    )
-    builder.add(ConversionBlock(conversions=[chp]))
-    n = builder.build()
-    res = builder.solve(n)
-    assert res.solve.ok
-    assert all(ratio <= 1.0 for ratio in res.checks.values())
-    # Hour 0 needs 5.0 electricity at availability 0.5 -> rated electrical capacity = 10.0.
-    # Hour 2 needs 3.5 electricity (2.5 from power mode + 1.0 from heat mode) at availability 1.0.
-    assert math.isclose(n.links.at["chp_power", "p_nom_opt"], 10.0)
-    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
 
 
 def test_settings_of_a_user_machine_are_recorded() -> None:
     class GroundPump(Conversion):
+        input: str = "electricity"
         soil: float = 10.0
         depths: tuple[float, ...] = (1.0, 2.0)
 
-        def modes(self, ctx: Context) -> Sequence[Mode]:
-            return [Mode("electricity", {"heat": 3.0 + self.soil / 10.0})]
+        def ratios(self, ctx: Context) -> Mapping[str, float]:
+            return {"heat": 3.0 + self.soil / 10.0}
 
     builder = ModelBuilder(snapshots=range(1))
-    builder.add(ConversionBlock(conversions=[GroundPump(name="pump", soil=8.0, capex=1.0)]))
+    builder.add(GroundPump(name="pump", soil=8.0, capex=1.0))
     table = inputs(builder.build()).set_index(["component", "parameter"])["value"]
     assert table["pump", "soil"] == 8.0
     assert table["pump", "depths"] == "(1.0, 2.0)"
@@ -318,7 +270,7 @@ def test_negative_ratio_is_a_further_input() -> None:
     ("fields", "message"),
     [
         ({"outputs": {"heat": 0.5, "electricity": 0.3}}, "set rated_on"),
-        ({"outputs": {"heat": 0.5}, "rated_on": "steam"}, "not part of"),
+        ({"outputs": {"heat": 0.5}, "rated_on": "steam"}, "is not one of"),
         ({"outputs": {"heat": 0.0}}, "above 0"),
         ({"outputs": {"heat": math.nan}}, "finite"),
         ({"outputs": {"gas": 0.5}}, "differ from its input"),
@@ -328,37 +280,14 @@ def test_negative_ratio_is_a_further_input() -> None:
 )
 def test_impossible_machines_are_refused(fields: dict[str, Any], message: str) -> None:
     machine = Converter(name="machine", input="gas", **fields)
-    builder = ModelBuilder(snapshots=range(1)).add(ConversionBlock(conversions=[machine]))
+    builder = ModelBuilder(snapshots=range(1)).add(machine)
     with pytest.raises(ValueError, match=message):
-        builder.build()
-
-
-def test_several_modes_need_unique_names_and_one_rated_carrier() -> None:
-    class Unnamed(Conversion):
-        def modes(self, ctx: Context) -> Sequence[Mode]:
-            return [Mode("gas", {"heat": 0.5}, name=" "), Mode("oil", {"heat": 0.4}, name="oil")]
-
-    builder = ModelBuilder(snapshots=range(1))
-    builder.add(ConversionBlock(conversions=[Unnamed(name="burner")]))
-    with pytest.raises(ValueError, match="unique names"):
-        builder.build()
-
-    class MixedOutputs(Conversion):
-        def modes(self, ctx: Context) -> Sequence[Mode]:
-            return [
-                Mode("electricity", {"heat": 3.0}, name="heat"),
-                Mode("electricity", {"co2": 0.5}, name="dac"),
-            ]
-
-    builder = ModelBuilder(snapshots=range(1), units={"co2": "t/h"})
-    builder.add(ConversionBlock(conversions=[MixedOutputs(name="mixed")]))
-    with pytest.raises(ValueError, match="different outputs"):
         builder.build()
 
 
 def test_carrier_units_do_not_collide_with_reserved_unit_keys() -> None:
     machine = Converter(name="conv", input="energy", outputs={"money": 1.0}, capex=1.0)
     builder = ModelBuilder(snapshots=range(1), units={"power": "kW", "energy": "kWh", "co2": "t/h"})
-    n = builder.add(ConversionBlock(conversions=[machine])).build()
+    n = builder.add(machine).build()
     assert n.buses.at["energy", "unit"] == "kW"
     assert n.buses.at["money", "unit"] == "kW"

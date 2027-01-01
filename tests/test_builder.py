@@ -1,6 +1,6 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for wendepy.builder and starter blocks."""
+"""Unit tests for wendepy.builder."""
 
 import math
 
@@ -11,15 +11,15 @@ import pytest
 
 from wendepy import (
     Block,
-    DemandSpec,
+    Converter,
+    Demand,
     ModelBuilder,
     RegionGraph,
     Source,
-    StorageSpec,
-    TechnologySpec,
+    Storage,
+    Supply,
     inputs,
 )
-from wendepy.blocks import ConversionBlock, Converter, PowerBlock, StorageBlock
 from wendepy.verify import balance
 
 
@@ -43,55 +43,50 @@ def test_single_node_build_provenance_solve_and_storage_constraints() -> None:
     src = Source(dataset="synthetic", ref="unit-test")
     builder = ModelBuilder(snapshots=snapshots, profiles=_profiles(snapshots))
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(
-                    name="solar",
-                    capex=100.0,
-                    opex_fix=2.0,
-                    lifetime=20.0,
-                    wacc=0.0,
-                    profile="solar",
-                    source=src,
-                ),
-                TechnologySpec(
-                    name="gas",
-                    p_nom=25.0,
-                    p_nom_extendable=False,
-                    capex=20.0,
-                    lifetime=20.0,
-                    wacc=0.0,
-                    marginal_cost=60.0,
-                    source=src,
-                ),
-            ],
-            demands=[DemandSpec(name="demand", value=10.0, profile="load", source=src)],
-        )
+        Supply(
+            name="solar",
+            capex=100.0,
+            opex_fix=2.0,
+            lifetime=20.0,
+            wacc=0.0,
+            profile="solar",
+            source=src,
+        ),
+        Supply(
+            name="gas",
+            p_nom=25.0,
+            p_nom_extendable=False,
+            capex=20.0,
+            lifetime=20.0,
+            wacc=0.0,
+            marginal_cost=60.0,
+            source=src,
+        ),
+        Demand(name="demand", value=10.0, profile="load", source=src),
     )
     builder.add(
-        StorageBlock(
-            storages=[
-                StorageSpec(
-                    name="battery",
-                    capex_energy=10.0,
-                    capex_power=5.0,
-                    lifetime=10.0,
-                    wacc=0.0,
-                    efficiency_charge=0.95,
-                    efficiency_discharge=0.92,
-                    standing_loss=0.002,
-                    symmetric_power=True,
-                    max_hours=4.0,
-                    source=src,
-                )
-            ]
+        Storage(
+            name="battery",
+            capex_energy=10.0,
+            capex_power=5.0,
+            lifetime=10.0,
+            wacc=0.0,
+            efficiency_charge=0.95,
+            efficiency_discharge=0.92,
+            standing_loss=0.002,
+            symmetric_power=True,
+            max_hours=4.0,
+            source=src,
         )
     )
 
     n = builder.build()
     prov = inputs(n)
     assert not prov.empty
-    assert set(prov["dataset"]) == {"synthetic"}
+    # What was given has its source, and all the rest is marked as a default.
+    defaults = prov["dataset"].str.startswith("default of ")
+    assert set(prov["dataset"][~defaults]) == {"synthetic"}
+    assert {"capex", "value", "max_hours", "wacc"} <= set(prov["parameter"][~defaults])
     assert "ranges" in n.meta
 
     res = builder.solve(n)
@@ -116,13 +111,9 @@ def test_multi_region_splits_weights_and_uses_regional_profiles() -> None:
     regions = RegionGraph(nodes=("north", "south"), weights={"north": 0.6, "south": 0.4})
     builder = ModelBuilder(snapshots=snapshots, regions=regions, profiles=profiles)
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="solar", capex=100.0, lifetime=20.0, wacc=0.0, profile="solar"),
-                TechnologySpec(name="gas", p_nom=30.0, p_nom_extendable=False, marginal_cost=50.0),
-            ],
-            demands=[DemandSpec(name="demand", value=10.0, profile="load")],
-        )
+        Supply(name="solar", capex=100.0, lifetime=20.0, wacc=0.0, profile="solar"),
+        Supply(name="gas", p_nom=30.0, p_nom_extendable=False, marginal_cost=50.0),
+        Demand(name="demand", value=10.0, profile="load"),
     )
     n = builder.build()
     assert set(n.buses.index) == {"north:electricity", "south:electricity"}
@@ -158,19 +149,11 @@ def test_custom_block_adds_constraint_without_editing_core() -> None:
     snapshots = pd.date_range("2025-01-01", periods=24, freq="h")
     builder = ModelBuilder(snapshots=snapshots, profiles=_profiles(snapshots))
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="solar", capex=200.0, lifetime=20.0, wacc=0.0, profile="solar"),
-                TechnologySpec(name="gas", p_nom=25.0, p_nom_extendable=False, marginal_cost=10.0),
-            ],
-            demands=[DemandSpec(name="demand", value=10.0, profile="load")],
-        )
+        Supply(name="solar", capex=200.0, lifetime=20.0, wacc=0.0, profile="solar"),
+        Supply(name="gas", p_nom=25.0, p_nom_extendable=False, marginal_cost=10.0),
+        Demand(name="demand", value=10.0, profile="load"),
     )
-    builder.add(
-        StorageBlock(
-            storages=[StorageSpec(name="battery", capex_energy=5.0, capex_power=2.0, lifetime=10.0)]
-        )
-    )
+    builder.add(Storage(name="battery", capex_energy=5.0, capex_power=2.0, lifetime=10.0))
     builder.add(block)
 
     n = builder.build()
@@ -194,13 +177,9 @@ def test_builder_error_guards() -> None:
 def _gas_builder(*blocks: Block) -> ModelBuilder:
     builder = ModelBuilder(snapshots=range(2))
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="gas", p_nom=20.0, p_nom_extendable=False, marginal_cost=5.0),
-                TechnologySpec(name="oil", p_nom=20.0, p_nom_extendable=False, marginal_cost=9.0),
-            ],
-            demands=[DemandSpec(name="demand", value=10.0)],
-        )
+        Supply(name="gas", p_nom=20.0, p_nom_extendable=False, marginal_cost=5.0),
+        Supply(name="oil", p_nom=20.0, p_nom_extendable=False, marginal_cost=9.0),
+        Demand(name="demand", value=10.0),
     )
     for block in blocks:
         builder.add(block)
@@ -265,17 +244,11 @@ def test_storage_power_is_rated_on_the_carrier_side(extendable: bool) -> None:
     profiles = pd.DataFrame({"solar": [1.0, 1.0, 0.0, 0.0]})
     builder = ModelBuilder(snapshots=range(4), profiles=profiles)
     builder.add(
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="solar", p_nom=9.0, p_nom_extendable=False, profile="solar"),
-                TechnologySpec(
-                    name="backup", p_nom=9.0, p_nom_extendable=False, marginal_cost=100.0
-                ),
-            ],
-            demands=[DemandSpec(name="demand", value=3.0)],
-        )
+        Supply(name="solar", p_nom=9.0, p_nom_extendable=False, profile="solar"),
+        Supply(name="backup", p_nom=9.0, p_nom_extendable=False, marginal_cost=100.0),
+        Demand(name="demand", value=3.0),
     )
-    spec = StorageSpec(
+    spec = Storage(
         name="battery",
         p_nom=2.0,
         p_nom_max=2.0,
@@ -288,7 +261,7 @@ def test_storage_power_is_rated_on_the_carrier_side(extendable: bool) -> None:
         efficiency_charge=0.8,
         efficiency_discharge=0.8,
     )
-    builder.add(StorageBlock(storages=[spec]))
+    builder.add(spec)
     n = builder.build()
     res = builder.solve(n)
 
@@ -314,9 +287,7 @@ def test_store_of_a_mass_carrier_keeps_its_unit_and_has_no_energy_loss() -> None
         def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
             pass
 
-    tank = StorageBlock(
-        storages=[StorageSpec(name="tank", carrier="co2", capex_energy=0.01, standing_loss=0.1)]
-    )
+    tank = Storage(name="tank", carrier="co2", capex_energy=0.01, standing_loss=0.1)
     builder = ModelBuilder(snapshots=range(2)).add(CO2Source()).add(tank)
     n = builder.build()
     assert n.buses.at["tank_store", "unit"] == "kg/h"
@@ -332,15 +303,11 @@ def test_store_of_a_mass_carrier_keeps_its_unit_and_has_no_energy_loss() -> None
 @pytest.mark.parametrize(
     ("blocks", "match"),
     [
-        ([PowerBlock(technologies=[TechnologySpec(name="gas")])], "Generator named 'gas'"),
+        ([Supply(name="gas")], "Generator named 'gas'"),
         (
             [
-                StorageBlock(storages=[StorageSpec(name="battery")]),
-                ConversionBlock(
-                    conversions=[
-                        Converter(name="battery_charge", input="gas", outputs={"heat": 1.0})
-                    ]
-                ),
+                Storage(name="battery"),
+                Converter(name="battery_charge", input="gas", outputs={"heat": 1.0}),
             ],
             "Link named 'battery_charge'",
         ),
@@ -354,10 +321,8 @@ def test_repeated_component_name_raises(blocks: list[Block], match: str) -> None
 def test_kinds_have_their_own_names_and_a_builder_can_build_twice() -> None:
     builder = ModelBuilder(snapshots=range(1))
     builder.add(
-        PowerBlock(
-            technologies=[TechnologySpec(name="heat", carrier="heat", marginal_cost=1.0)],
-            demands=[DemandSpec(name="heat", carrier="heat", value=1.0)],
-        )
+        Supply(name="heat", carrier="heat", marginal_cost=1.0),
+        Demand(name="heat", carrier="heat", value=1.0),
     )
     for _ in range(2):
         n = builder.build()
@@ -367,12 +332,7 @@ def test_kinds_have_their_own_names_and_a_builder_can_build_twice() -> None:
 def test_buses_know_their_region() -> None:
     regions = RegionGraph(nodes=("north", "south"), weights={"north": 0.5, "south": 0.5})
     builder = ModelBuilder(snapshots=range(1), regions=regions)
-    builder.add(
-        PowerBlock(
-            technologies=[TechnologySpec(name="gas", marginal_cost=1.0)],
-            demands=[DemandSpec(name="load", value=1.0)],
-        )
-    )
+    builder.add(Supply(name="gas", marginal_cost=1.0), Demand(name="load", value=1.0))
     n = builder.build()
     assert n.buses["location"].to_dict() == {
         "north:electricity": "north",

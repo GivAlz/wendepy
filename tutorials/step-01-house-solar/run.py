@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Step 1: should a house buy rooftop solar and a battery?
 
@@ -21,17 +21,16 @@ import numpy as np
 import pandas as pd
 
 from wendepy import (
-    DemandSpec,
+    Demand,
     ModelBuilder,
     RegionGraph,
     Results,
     Source,
-    StorageSpec,
-    TechnologySpec,
+    Storage,
+    Supply,
     econ,
     inputs,
 )
-from wendepy.blocks import PowerBlock, StorageBlock
 
 Part = Literal["baseline", "solar", "battery"]
 
@@ -131,7 +130,7 @@ def run_part(part: Part, profiles: pd.DataFrame | None = None) -> Results:
 
     src = Source(dataset="step-01-house", note="illustrative household inputs")
     technologies = [
-        TechnologySpec(
+        Supply(
             name="grid",
             p_nom=GRID_CONNECTION_KW,
             p_nom_extendable=False,
@@ -143,7 +142,7 @@ def run_part(part: Part, profiles: pd.DataFrame | None = None) -> Results:
     ]
     if part in ("solar", "battery"):
         technologies.append(
-            TechnologySpec(
+            Supply(
                 name="solar",
                 capex=SOLAR_CAPEX,
                 opex_fix=SOLAR_OPEX_FIX,
@@ -161,32 +160,23 @@ def run_part(part: Part, profiles: pd.DataFrame | None = None) -> Results:
         profiles=profiles,
         units={"power": "kW", "energy": "kWh", "money": "EUR"},
     )
-    builder.add(
-        PowerBlock(
-            technologies=technologies,
-            demands=[DemandSpec(name="household", value=1.0, profile="load", source=src)],
-        )
-    )
+    builder.add(*technologies, Demand(name="household", value=1.0, profile="load", source=src))
     if part == "battery":
         builder.add(
-            StorageBlock(
-                storages=[
-                    StorageSpec(
-                        name="battery",
-                        capex_energy=BATTERY_CAPEX_ENERGY,
-                        opex_fix_energy=BATTERY_OPEX_FIX_ENERGY,
-                        capex_power=BATTERY_CAPEX_POWER,
-                        opex_fix_power=BATTERY_OPEX_FIX_POWER,
-                        lifetime=BATTERY_LIFETIME,
-                        wacc=WACC,
-                        efficiency_charge=BATTERY_EFF,
-                        efficiency_discharge=BATTERY_EFF,
-                        standing_loss=BATTERY_STANDING_LOSS,
-                        symmetric_power=True,
-                        max_hours=BATTERY_MAX_HOURS,
-                        source=src,
-                    )
-                ]
+            Storage(
+                name="battery",
+                capex_energy=BATTERY_CAPEX_ENERGY,
+                opex_fix_energy=BATTERY_OPEX_FIX_ENERGY,
+                capex_power=BATTERY_CAPEX_POWER,
+                opex_fix_power=BATTERY_OPEX_FIX_POWER,
+                lifetime=BATTERY_LIFETIME,
+                wacc=WACC,
+                efficiency_charge=BATTERY_EFF,
+                efficiency_discharge=BATTERY_EFF,
+                standing_loss=BATTERY_STANDING_LOSS,
+                symmetric_power=True,
+                max_hours=BATTERY_MAX_HOURS,
+                source=src,
             )
         )
 

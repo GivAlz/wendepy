@@ -28,7 +28,11 @@ __all__ = [
 
 @runtime_checkable
 class Block(Protocol):
-    """Protocol implemented by built-in blocks and user-defined model extensions."""
+    """Anything that ``ModelBuilder.add()`` takes: a ``Piece``, a ``Limit``, or a class of your own.
+
+    Write your own only for an equation that no ``Limit`` can express. Nothing checks it after the
+    solve. For anything else, a ``Piece`` is shorter.
+    """
 
     def add_components(self, builder: ModelBuilder) -> None:
         """Register buses, generators, links, stores, loads, and provenance records."""
@@ -52,8 +56,12 @@ class Results:
 
 
 def inputs(network: pypsa.Network) -> pd.DataFrame:
-    """Return the recorded input provenance table stored in ``network.meta['inputs']``."""
-    columns = ["component", "parameter", "value", "dataset", "ref", "note"]
+    """Return every setting of every piece, with its source, from ``network.meta['inputs']``.
+
+    Amounts are those of the region. A setting that nobody chose has ``default of ...`` as its
+    dataset. Settings that are ``None``, which means "not used", are left out.
+    """
+    columns = ["component", "piece", "parameter", "value", "dataset", "ref", "note"]
     records = network.meta.get("inputs", [])
     if not records:
         return pd.DataFrame(columns=columns)
@@ -108,8 +116,8 @@ def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
     """Return one row per generator, link and store.
 
     ``capacity``, ``capital_cost`` (per unit of it) and the ``energy`` of a link are on the side the
-    spec is rated on: the output of a boiler, what a battery delivers to the grid, the input of a
-    link that no spec describes. A sink has negative energy, and a store its net discharge.
+    piece is rated on: the output of a boiler, what a battery delivers to the grid, the input of a
+    link that no piece describes. A sink has negative energy, and a store its net discharge.
     ``cost`` is the fixed and running cost, and adds up to the cost of the system. ``curtailed`` is
     what a source with an hourly profile could have given but did not.
     """
@@ -204,7 +212,7 @@ class ModelBuilder:
         self.blocks: list[Block] = []
         self._network: pypsa.Network | None = None
         self._provenance: list[dict[str, Any]] = []
-        self._limits: list[limits.Limit] | None = None
+        self._limits: list[tuple[limits.Limit, list[str]]] | None = None
 
     @property
     def network(self) -> pypsa.Network:
@@ -213,9 +221,20 @@ class ModelBuilder:
             raise RuntimeError("network is only available while build() is executing")
         return self._network
 
-    def add(self, block: Block) -> ModelBuilder:
-        """Append a ``Block`` to the builder and return ``self`` for chaining."""
-        self.blocks.append(block)
+    def add(self, *blocks: Block) -> ModelBuilder:
+        """Add pieces, limits or blocks of your own, and return ``self`` for chaining.
+
+        A piece goes to every region, and its amounts are split by region weight.
+
+        Raises ``TypeError`` for anything that is not a block, such as a list of them.
+        """
+        for block in blocks:
+            if isinstance(block, type) or not isinstance(block, Block):
+                hint = (
+                    "; unpack a list with add(*pieces)" if isinstance(block, list | tuple) else ""
+                )
+                raise TypeError(f"add() takes pieces, limits and blocks, not {block!r}{hint}")
+        self.blocks.extend(blocks)
         return self
 
     def bus_name(self, region: str, carrier: str) -> str:
@@ -261,8 +280,8 @@ class ModelBuilder:
     def add_component(self, kind: str, name: str, **attributes: Any) -> None:
         """Add a component to the active network, refusing a name its ``kind`` already has.
 
-        PyPSA would only log a warning and skip the second one, so its spec would be lost. Blocks of
-        your own should add their components here too.
+        PyPSA would only log a warning and skip the second one, so its settings would be lost.
+        Blocks of your own should add their components here too.
 
         Raises ``ValueError`` if ``kind`` already has ``name``.
         """
@@ -270,14 +289,16 @@ class ModelBuilder:
             raise ValueError(f"there is already a {kind} named {name!r}")
         self.network.add(kind, name, **attributes)
 
-    def add_limit(self, limit: limits.Limit) -> None:
+    def add_limit(self, limit: limits.Limit, *, region: str | None = None) -> None:
         """Add a limit from within a block's ``add_components``. Users write ``add(limit)``.
 
-        Its names are looked up once all blocks have added their components.
+        Its names are looked up once all blocks have added their components: in ``region``, or in
+        all regions.
         """
         if self._limits is None:
             raise RuntimeError("add_limit() is for add_components(); elsewhere, use add(limit)")
-        self._limits.append(limit)
+        regions = self.regions.nodes if region is None else (region,)
+        self._limits.append((limit, [self.regions.prefix(node) for node in regions]))
 
     def profile(self, region: str, key: str) -> pd.Series[Any]:
         """Look up a time-series profile for ``region`` (checking ``region:key`` then ``key``)."""
@@ -306,11 +327,14 @@ class ModelBuilder:
         parameter: str,
         value: Any,
         source: Source | None = None,
+        *,
+        piece: str = "",
     ) -> None:
-        """Record a provenance entry for an input parameter entering the model."""
+        """Add a row to the table of inputs. Pieces do this by themselves, for every setting."""
         self._provenance.append(
             {
                 "component": component,
+                "piece": piece,
                 "parameter": parameter,
                 "value": value,
                 "dataset": source.dataset if source is not None else "",
@@ -338,8 +362,7 @@ class ModelBuilder:
             for block in self.blocks:
                 block.add_components(self)
             n.meta["inputs"] = list(self._provenance)
-            prefixes = [self.regions.prefix(region) for region in self.regions.nodes]
-            for limit in self._limits:
+            for limit, prefixes in self._limits:
                 limits.resolve(n, limit, prefixes)
             self._limits = None
             self._create_model(n)

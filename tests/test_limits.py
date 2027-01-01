@@ -5,7 +5,6 @@
 import json
 import math
 import warnings
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,43 +16,31 @@ from pydantic import ValidationError
 
 from wendepy import (
     Block,
-    DemandSpec,
+    Converter,
+    Demand,
+    HeatPump,
     Limit,
     ModelBuilder,
     RegionGraph,
     Results,
-    SinkSpec,
+    Sink,
     Source,
-    StorageSpec,
-    TechnologySpec,
+    Storage,
+    Supply,
     inputs,
-)
-from wendepy.blocks import (
-    Context,
-    Conversion,
-    ConversionBlock,
-    Converter,
-    HeatPump,
-    Mode,
-    PowerBlock,
-    StorageBlock,
 )
 from wendepy.verify import RangeWarning, balance
 
 
-def _source(name: str, carrier: str, cost: float, **extra: Any) -> TechnologySpec:
+def _source(name: str, carrier: str, cost: float, **extra: Any) -> Supply:
     """A source of up to 100 with a price per unit."""
     fixed = {"p_nom": 100.0, "p_nom_extendable": False, **extra}
-    return TechnologySpec.model_validate(
-        {"name": name, "carrier": carrier, "marginal_cost": cost, **fixed}
-    )
+    return Supply.model_validate({"name": name, "carrier": carrier, "marginal_cost": cost, **fixed})
 
 
-def _supply(*technologies: TechnologySpec, sinks: Sequence[SinkSpec] = ()) -> PowerBlock:
-    """Sources for a constant load of 10."""
-    return PowerBlock(
-        technologies=technologies, demands=[DemandSpec(name="load", value=10.0)], sinks=sinks
-    )
+def _supply(*pieces: Supply | Sink) -> list[Block]:
+    """Sources and sinks around a constant load of 10."""
+    return [*pieces, Demand(name="load", value=10.0)]
 
 
 GAS_AND_OIL = _supply(_source("gas", "electricity", 10.0), _source("oil", "electricity", 30.0))
@@ -62,8 +49,7 @@ GAS_AND_OIL = _supply(_source("gas", "electricity", 10.0), _source("oil", "elect
 def _solve(limit: Limit, *blocks: Block, **setup: Any) -> Results:
     """Solve with a limit that binds. It is added first, before the components it names."""
     builder = ModelBuilder(**{"snapshots": range(2), **setup}).add(limit)
-    for block in blocks:
-        builder.add(block)
+    builder.add(*blocks)
     res = builder.solve(builder.build())
     assert res.solve.ok
     assert all(ratio <= 1.0 for ratio in res.checks.values())
@@ -96,8 +82,8 @@ def _plant(name: str, efficiency: float) -> Converter:
     ],
 )
 def test_limit_on_one_of_two_plants_that_share_a_fuel(limit: Limit) -> None:
-    plants = ConversionBlock(conversions=[_plant("good", 0.5), _plant("bad", 0.2)])
-    res = _solve(limit, _supply(_source("gas", "gas", 1.0)), plants)
+    plants = [_plant("good", 0.5), _plant("bad", 0.2)]
+    res = _solve(limit, *_supply(_source("gas", "gas", 1.0)), *plants)
     # 20 are needed. 10 of gas give 5 in the good plant, the other 15 take 75 in the bad one.
     assert math.isclose(res.cost, 10.0 + 75.0)
     assert math.isclose(_value(res, "Link", "good"), 5.0)
@@ -113,12 +99,13 @@ def test_co2_of_a_machine_with_several_outputs() -> None:
     )
     res = _solve(
         Limit(name="co2", energy={("chp", "co2"): 1.0}, at_most=2.0),
-        _supply(
+        *_supply(
             _source("gas", "gas", 1.0),
             _source("grid", "electricity", 5.0),
-            sinks=[SinkSpec(name="air", carrier="co2"), SinkSpec(name="river", carrier="heat")],
+            Sink(name="air", carrier="co2"),
+            Sink(name="river", carrier="heat"),
         ),
-        ConversionBlock(conversions=[chp]),
+        chp,
         units={"co2": "t/h"},
     )
     # 2 of CO2 come from 10 of gas, which give 4 of the 20. The grid gives 16.
@@ -134,11 +121,10 @@ def test_a_further_input_counts_as_a_positive_amount() -> None:
     )
     res = _solve(
         Limit(name="power use", energy={("capture", "electricity"): 1.0}, at_most=1.0),
-        PowerBlock(
-            technologies=[_source("heat", "heat", 1.0), _source("grid", "electricity", 1.0)],
-            sinks=[SinkSpec(name="store", carrier="stored", marginal_cost=-10.0)],
-        ),
-        ConversionBlock(conversions=[capture]),
+        _source("heat", "heat", 1.0),
+        _source("grid", "electricity", 1.0),
+        Sink(name="store", carrier="stored", marginal_cost=-10.0),
+        capture,
     )
     # 1 of electricity goes with 4 of heat and stores 2, paid 10 each.
     assert math.isclose(res.cost, 1.0 + 4.0 - 20.0)
@@ -156,14 +142,10 @@ def test_heat_pump_with_a_cop_that_changes_by_the_hour(limited: str) -> None:
     )
     res = _solve(
         limit,
-        PowerBlock(
-            technologies=[
-                _source("grid", "electricity", 1.0),
-                _source("boiler", "heat", 10.0),
-            ],
-            demands=[DemandSpec(name="load", carrier="heat", value=10.0)],
-        ),
-        ConversionBlock(conversions=[pump]),
+        _source("grid", "electricity", 1.0),
+        _source("boiler", "heat", 10.0),
+        Demand(name="load", carrier="heat", value=10.0),
+        pump,
         profiles=pd.DataFrame({"temperature": [-5.0, 7.0]}),
     )
     assert math.isclose(res.cost, 7.0 / mild + 13 * 10.0)
@@ -174,7 +156,7 @@ def test_heat_pump_with_a_cop_that_changes_by_the_hour(limited: str) -> None:
 def test_energy_counts_hours_and_power_does_not(per: Any, at_most: float, gas: float) -> None:
     # Two snapshots of 3 hours need 60. At most 5 in every hour is 30 in all.
     limit = Limit(name="gas", energy={"gas": 1.0}, at_most=at_most, per=per)
-    res = _solve(limit, GAS_AND_OIL, snapshot_weightings=3.0)
+    res = _solve(limit, *GAS_AND_OIL, snapshot_weightings=3.0)
     assert math.isclose(res.cost, gas * 10 + (60 - gas) * 30)
 
 
@@ -186,7 +168,7 @@ def test_each_period_gets_the_full_limit(per: Any, gas: float) -> None:
     dates = ["2025-01-30", "2025-01-31 00:00", "2025-01-31 12:00"]
     dates += ["2025-02-01", "2025-04-01", "2026-01-01"]
     limit = Limit(name="gas", energy={"gas": 1.0}, at_most=12.0, per=per)
-    res = _solve(limit, GAS_AND_OIL, snapshots=pd.DatetimeIndex(dates))
+    res = _solve(limit, *GAS_AND_OIL, snapshots=pd.DatetimeIndex(dates))
     # The load is 10 in each of the 6 snapshots. A period with one of them uses 10, one with more
     # uses 12. For months: January 12, February 10, April 10 and the next January 10.
     assert math.isclose(_value(res, "Generator", "gas"), gas)
@@ -196,7 +178,7 @@ def test_a_yearly_limit_is_in_the_range_of_the_other_numbers() -> None:
     limit = Limit(name="gas", energy={"gas": 1.0}, at_most=60_000.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error", RangeWarning)
-        res = _solve(limit, GAS_AND_OIL, snapshot_weightings=4380.0)
+        res = _solve(limit, *GAS_AND_OIL, snapshot_weightings=4380.0)
     assert math.isclose(res.cost, 60_000.0 * 10 + 27_600.0 * 30)
 
 
@@ -204,7 +186,7 @@ def test_a_yearly_limit_is_in_the_range_of_the_other_numbers() -> None:
 def test_a_plain_name_is_all_regions(name: str, gas: float) -> None:
     # Each region needs 5 in both hours. A limit in the north leaves the 10 of the south alone.
     regions = RegionGraph(nodes=("north", "south"))
-    res = _solve(Limit(name="gas", energy={name: 1.0}, at_most=6.0), GAS_AND_OIL, regions=regions)
+    res = _solve(Limit(name="gas", energy={name: 1.0}, at_most=6.0), *GAS_AND_OIL, regions=regions)
     both = _value(res, "Generator", "north:gas") + _value(res, "Generator", "south:gas")
     assert math.isclose(both, gas)
 
@@ -212,13 +194,9 @@ def test_a_plain_name_is_all_regions(name: str, gas: float) -> None:
 def test_wind_and_solar_share_land() -> None:
     res = _solve(
         Limit(name="land", capacity={"wind": 1.0, "solar": 0.5}, at_most=10.0),
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="wind", profile="wind"),
-                TechnologySpec(name="solar", profile="sun", p_nom_max=8.0),
-            ],
-            sinks=[SinkSpec(name="export", marginal_cost=-1.0)],
-        ),
+        Supply(name="wind", profile="wind"),
+        Supply(name="solar", profile="sun", p_nom_max=8.0),
+        Sink(name="export", marginal_cost=-1.0),
         snapshots=range(1),
         profiles=pd.DataFrame({"wind": [0.6], "sun": [0.4]}),
     )
@@ -230,18 +208,44 @@ def test_energy_together_with_capacity() -> None:
     # Full-load hours: the plant must run at least 3 of the 4 hours, or be smaller.
     res = _solve(
         Limit(name="hours", energy={"plant": 1.0}, capacity={"plant": -3.0}, at_least=0.0),
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="plant", capex=10.0, lifetime=1.0, wacc=0.0),
-                _source("backup", "electricity", 100.0),
-            ],
-            demands=[DemandSpec(name="load", profile="load")],
-        ),
+        Supply(name="plant", capex=10.0, lifetime=1.0, wacc=0.0),
+        _source("backup", "electricity", 100.0),
+        Demand(name="load", profile="load"),
         snapshots=range(4),
         profiles=pd.DataFrame({"load": [10.0, 2.0, 2.0, 2.0]}),
     )
     # A plant of size s >= 2 makes s + 6, so s + 6 >= 3 s gives 3. The other 7 are backup.
     assert math.isclose(res.cost, 3 * 10.0 + 7 * 100.0)
+
+
+def test_two_machines_of_one_size_that_share_it() -> None:
+    sizes = Limit(name="one size", capacity={"a": 1.0, "b": -1.0}, equal_to=0.0)
+    shared = Limit(
+        name="shared", energy={"a": 1.0, "b": 1.0}, capacity={"a": -1.0}, at_most=0.0, per="hour"
+    )
+    size: dict[str, Any] = {"capex": 3.0, "lifetime": 1.0, "wacc": 0.0, "marginal_cost": 1.0}
+    a, b = Supply(name="a", **size), Supply(name="b", carrier="heat", **size)
+    loads = [Demand(name="el", value=6.0), Demand(name="th", carrier="heat", value=4.0)]
+    builder = ModelBuilder(snapshots=range(2)).add(a, b, *loads, sizes, shared)
+    n = builder.build()
+    assert math.isclose(builder.solve(n).cost, 2 * 3.0 * 10.0 + 2 * 10.0)
+
+    # Each still fits on its own, but not both together.
+    n.generators["p_nom_opt"] = 9.0
+    with pytest.raises(RuntimeError, match="shared"):
+        balance.check(n)
+    n.generators["p_nom_opt"] = [10.0, 50.0]
+    with pytest.raises(RuntimeError, match="one size"):
+        balance.check(n)
+
+    # Different fixed sizes are refused. One that is free takes the size of the fixed one.
+    n.generators["p_nom_extendable"] = False
+    n.generators["p_nom"] = [12.0, 5.0]
+    with pytest.raises(ValueError, match="one size"):
+        builder.solve(n)
+    n.generators.loc["b", "p_nom_extendable"] = True
+    assert builder.solve(n).solve.ok
+    assert math.isclose(n.generators.at["b", "p_nom_opt"], 12.0)
 
 
 def test_energy_and_capacity_per_period_with_varying_lengths() -> None:
@@ -257,13 +261,9 @@ def test_energy_and_capacity_per_period_with_varying_lengths() -> None:
             at_most=1.0,
             per="month",
         ),
-        PowerBlock(
-            technologies=[
-                TechnologySpec(name="plant", capex=10.0, lifetime=1.0, wacc=0.0),
-                _source("backup", "electricity", 100.0),
-            ],
-            demands=[DemandSpec(name="load", value=10.0)],
-        ),
+        Supply(name="plant", capex=10.0, lifetime=1.0, wacc=0.0),
+        _source("backup", "electricity", 100.0),
+        Demand(name="load", value=10.0),
         snapshots=dates,
         snapshot_weightings=weights,
     )
@@ -277,7 +277,7 @@ def test_timezone_aware_snapshots_emit_no_period_warning() -> None:
         warnings.simplefilter("error", UserWarning)
         res = _solve(
             Limit(name="gas", energy={"gas": 1.0}, at_most=15.0, per="month"),
-            GAS_AND_OIL,
+            *GAS_AND_OIL,
             snapshots=dates,
         )
     # 2 snapshots in January (15 gas + 5 oil), 2 in February (15 gas + 5 oil).
@@ -294,17 +294,14 @@ def test_timezone_aware_snapshots_emit_no_period_warning() -> None:
 )
 def test_at_least_and_equal(bounds: dict[str, float], oil: float) -> None:
     res = _solve(
-        Limit.model_validate({"name": "oil", "energy": {"oil": 1.0}, **bounds}), GAS_AND_OIL
+        Limit.model_validate({"name": "oil", "energy": {"oil": 1.0}, **bounds}), *GAS_AND_OIL
     )
     assert math.isclose(res.cost, (20.0 - oil) * 10 + oil * 30)
 
 
 def test_a_sink_counts_what_it_takes() -> None:
-    wind = PowerBlock(
-        technologies=[_source("wind", "electricity", 0.0)],
-        sinks=[SinkSpec(name="export", marginal_cost=-2.0)],
-    )
-    res = _solve(Limit(name="export", energy={"export": 1.0}, at_most=6.0), wind)
+    wind = [_source("wind", "electricity", 0.0), Sink(name="export", marginal_cost=-2.0)]
+    res = _solve(Limit(name="export", energy={"export": 1.0}, at_most=6.0), *wind)
     assert math.isclose(res.cost, -12.0)
     assert math.isclose(_value(res, "Generator", "export"), -6.0)
 
@@ -322,57 +319,20 @@ def test_a_sink_counts_what_it_takes() -> None:
     ],
 )
 def test_battery_energy_and_power_are_at_the_grid(terms: dict[str, Any], backup: float) -> None:
-    battery = StorageSpec(
+    battery = Storage(
         name="battery", efficiency_charge=0.8, efficiency_discharge=0.5, symmetric_power=False
     )
     res = _solve(
         Limit.model_validate({"name": "battery", **terms}),
-        PowerBlock(
-            technologies=[
-                _source("solar", "electricity", 0.0, profile="sun"),
-                _source("backup", "electricity", 1.0),
-            ],
-            demands=[DemandSpec(name="load", value=4.0, profile="night")],
-        ),
-        StorageBlock(storages=[battery]),
+        _source("solar", "electricity", 0.0, profile="sun"),
+        _source("backup", "electricity", 1.0),
+        Demand(name="load", value=4.0, profile="night"),
+        battery,
         profiles=pd.DataFrame({"sun": [1.0, 0.0], "night": [0.0, 1.0]}),
     )
     # The load is 4 at night. Drawing 5 fills the store with 4, which give 2.
     assert math.isclose(res.cost, backup)
     assert math.isclose(_value(res, "Link", "battery_discharge"), 4.0 - backup)
-
-
-class DualFuel(Conversion):
-    """A plant that burns gas or oil."""
-
-    def modes(self, ctx: Context) -> Sequence[Mode]:
-        return [
-            Mode("gas", {"electricity": 0.5}, name="gas"),
-            Mode("oil", {"electricity": 0.5}, name="oil"),
-        ]
-
-
-@pytest.mark.parametrize(
-    ("terms", "cost"),
-    [
-        ({"energy": {"plant": 1.0}, "at_most": 12.0}, 12 * 2 + 8 * 50),
-        ({"capacity": {"plant": 1.0}, "at_most": 6.0}, 12 * 2 + 8 * 50),
-        ({"energy": {("plant", "gas"): 1.0}, "at_most": 4.0}, 4 * 1 + 36 * 3),
-        ({"energy": {"plant_gas": 1.0}, "at_most": 2.0}, 4 * 1 + 36 * 3),
-    ],
-)
-def test_a_machine_with_modes_goes_by_its_own_name(terms: dict[str, Any], cost: float) -> None:
-    res = _solve(
-        Limit.model_validate({"name": "plant", **terms}),
-        _supply(
-            _source("gas", "gas", 1.0),
-            _source("oil", "oil", 3.0),
-            _source("grid", "electricity", 50.0),
-        ),
-        ConversionBlock(conversions=[DualFuel(name="plant")]),
-    )
-    # 20 are needed. 1 of electricity takes 2 of fuel: 2 with gas, 6 with oil, 50 from the grid.
-    assert math.isclose(res.cost, cost)
 
 
 class _Cable:
@@ -390,17 +350,17 @@ class _Cable:
 
 
 def test_a_link_of_your_own_counts_its_input() -> None:
-    res = _solve(Limit(name="cable", energy={"cable": 1.0}, at_most=10.0), GAS_AND_OIL, _Cable())
+    res = _solve(Limit(name="cable", energy={"cable": 1.0}, at_most=10.0), *GAS_AND_OIL, _Cable())
     # 10 go in and 9 come out of the 18 needed.
     assert math.isclose(res.cost, 30 * 10 + 9 * 100.0)
     assert math.isclose(_value(res, "Link", "cable"), 10.0)
 
 
 def test_limits_follow_edits_after_build() -> None:
-    plants = ConversionBlock(conversions=[_plant("good", 0.5), _plant("bad", 0.2)])
+    plants = [_plant("good", 0.5), _plant("bad", 0.2)]
     limit = Limit(name="contract", energy={("good", "gas"): 1.0}, at_most=10.0)
     builder = ModelBuilder(snapshots=range(2)).add(limit)
-    builder.add(_supply(_source("gas", "gas", 1.0))).add(plants)
+    builder.add(*_supply(_source("gas", "gas", 1.0)), *plants)
     n = builder.build()
     assert json.loads(json.dumps(n.meta["limits"])) == n.meta["limits"]
     assert math.isclose(builder.solve(n).cost, 10 + (20 - 5) * 5)
@@ -416,14 +376,10 @@ def test_limits_follow_edits_after_build() -> None:
 def test_inactive_fixed_capacity_is_not_counted() -> None:
     builder = ModelBuilder(snapshots=range(2))
     builder.add(
-        PowerBlock(
-            technologies=[
-                _source("gas", "electricity", 1.0, p_nom=10.0, capex=3.0, lifetime=1.0, wacc=0.0),
-                TechnologySpec(name="wind", capex=1.0, lifetime=1.0, wacc=0.0, marginal_cost=2.0),
-                _source("oil", "electricity", 10.0),
-            ],
-            demands=[DemandSpec(name="load", value=5.0)],
-        )
+        _source("gas", "electricity", 1.0, p_nom=10.0, capex=3.0, lifetime=1.0, wacc=0.0),
+        Supply(name="wind", capex=1.0, lifetime=1.0, wacc=0.0, marginal_cost=2.0),
+        _source("oil", "electricity", 10.0),
+        Demand(name="load", value=5.0),
     )
     builder.add(Limit(name="cap", capacity={"gas": 1.0, "wind": 1.0}, at_most=12.0))
     n = builder.build()
@@ -435,7 +391,7 @@ def test_inactive_fixed_capacity_is_not_counted() -> None:
     assert math.isclose(res.cost, 25.0)
 
     # An energy limit whose only term is inactive still checks an impossible lower bound.
-    builder2 = ModelBuilder(snapshots=range(2)).add(GAS_AND_OIL)
+    builder2 = ModelBuilder(snapshots=range(2)).add(*GAS_AND_OIL)
     builder2.add(Limit(name="min_gas", energy={"gas": 1.0}, at_least=5.0))
     n2 = builder2.build()
     n2.generators.loc["gas", "active"] = False
@@ -444,28 +400,24 @@ def test_inactive_fixed_capacity_is_not_counted() -> None:
 
 
 @pytest.mark.parametrize("size", [{"p_nom": 20.0, "p_nom_extendable": False}, {}])
-def test_a_machine_or_battery_is_switched_off_whole(size: dict[str, Any]) -> None:
+def test_a_battery_is_switched_off_whole(size: dict[str, Any]) -> None:
     def build() -> tuple[ModelBuilder, Any]:
+        battery = Storage.model_validate({"name": "battery", "max_hours": 2.0, **size})
         builder = ModelBuilder(snapshots=range(2))
-        fuels = [_source("gas", "gas", 1.0), _source("oil", "oil", 3.0)]
-        builder.add(_supply(*fuels, _source("grid", "electricity", 50.0)))
-        plant = DualFuel.model_validate({"name": "plant", **size})
-        battery = StorageSpec.model_validate({"name": "battery", "max_hours": 2.0, **size})
-        builder.add(ConversionBlock(conversions=[plant]))
-        return builder, builder.add(StorageBlock(storages=[battery])).build()
+        builder.add(*_supply(_source("grid", "electricity", 50.0)), battery)
+        return builder, builder.build()
 
     # Without one part, "both have the same size" would mean "the other has size 0".
-    for part in ("plant_gas", "plant_oil", "battery_charge", "battery_discharge"):
+    for part in ("battery_charge", "battery_discharge"):
         builder, n = build()
         n.links.loc[part, "active"] = False
         with pytest.raises(ValueError, match="switch off all of them or none"):
             builder.solve(n)
 
-    # The message suggests p_max_pu = 0. The 20 needed then take 40 of oil.
+    # The message suggests p_max_pu = 0.
     builder, n = build()
-    n.links.loc["plant_gas", "p_max_pu"] = 0.0
-    n.links_t.p_max_pu = n.links_t.p_max_pu.drop(columns="plant_gas", errors="ignore")
-    assert math.isclose(builder.solve(n).cost, 40 * 3.0)
+    n.links.loc["battery_charge", "p_max_pu"] = 0.0
+    assert math.isclose(builder.solve(n).cost, 20 * 50.0)
 
     builder, n = build()
     n.links["active"] = False
@@ -474,7 +426,7 @@ def test_a_machine_or_battery_is_switched_off_whole(size: dict[str, Any]) -> Non
 
 
 def test_check_notices_a_solution_that_breaks_a_limit() -> None:
-    builder = ModelBuilder(snapshots=range(2)).add(GAS_AND_OIL)
+    builder = ModelBuilder(snapshots=range(2)).add(*GAS_AND_OIL)
     n = builder.add(Limit(name="gas budget", energy={"gas": 1.0}, at_most=15.0)).build()
     assert builder.solve(n).solve.ok
     # Every node still balances.
@@ -485,11 +437,11 @@ def test_check_notices_a_solution_that_breaks_a_limit() -> None:
 
 
 def test_check_passes_after_an_import_with_idle_parts(tmp_path: Path) -> None:
-    builder = ModelBuilder(snapshots=range(2)).add(GAS_AND_OIL)
-    builder.add(PowerBlock(technologies=[_source("coal", "coal", 99.0)]))
+    builder = ModelBuilder(snapshots=range(2)).add(*GAS_AND_OIL)
+    builder.add(_source("coal", "coal", 99.0))
     idle = Converter(name="idle", input="coal", outputs={"electricity": 0.5})
-    builder.add(ConversionBlock(conversions=[idle]))
-    builder.add(StorageBlock(storages=[StorageSpec(name="battery", max_hours=2.0)]))
+    builder.add(idle)
+    builder.add(Storage(name="battery", max_hours=2.0))
     builder.add(Limit(name="coal", energy={("idle", "electricity"): 1.0}, at_most=5.0))
     n = builder.build()
     assert builder.solve(n).solve.ok
@@ -514,11 +466,11 @@ def _battery(**fields: Any) -> tuple[ModelBuilder, Any]:
         ),
     )
     solar = _source("solar", "electricity", 0.0, profile="sun")
-    load = DemandSpec(name="load", value=4.0, profile="night")
+    load = Demand(name="load", value=4.0, profile="night")
     grid = _source("grid", "electricity", 100.0)
-    builder.add(PowerBlock(technologies=[solar, grid], demands=[load]))
-    spec = StorageSpec.model_validate({"name": "battery", "max_hours": 2.0, **fields})
-    return builder, builder.add(StorageBlock(storages=[spec])).build()
+    builder.add(solar, grid, load)
+    spec = Storage.model_validate({"name": "battery", "max_hours": 2.0, **fields})
+    return builder, builder.add(spec).build()
 
 
 def test_max_hours_is_checked_and_holds_for_fixed_sizes() -> None:
@@ -540,17 +492,17 @@ def test_max_hours_is_checked_and_holds_for_fixed_sizes() -> None:
 def test_parts_of_a_block_may_share_a_name_with_another_kind() -> None:
     # Names are unique per kind only, so the limits of a block must not mix up the two.
     builder = ModelBuilder(snapshots=range(2))
-    loads = [DemandSpec(name=name, value=1.0) for name in ("x", "m")]
-    builder.add(PowerBlock(technologies=[_source("gas", "gas", 1.0)], demands=loads))
-    builder.add(StorageBlock(storages=[StorageSpec(name="x", max_hours=2.0)]))
-    builder.add(ConversionBlock(conversions=[DualFuel(name="m")]))
+    loads = [Demand(name=name, value=1.0) for name in ("x", "m")]
+    builder.add(_source("gas", "gas", 1.0), *loads)
+    builder.add(Storage(name="x", max_hours=2.0))
+    builder.add(Converter(name="m", input="gas", outputs={"electricity": 0.5}))
     # A user Limit on "m" resolves to the machine rather than colliding with the Load named "m".
     builder.add(Limit(name="m_cap", capacity={"m": 1.0}, at_most=5.0))
     assert math.isclose(builder.solve(builder.build()).cost, 2 * 2 * 2.0)
 
 
 def test_two_sided_limit_does_not_collide_with_similar_limit_name() -> None:
-    builder = ModelBuilder(snapshots=range(2)).add(GAS_AND_OIL)
+    builder = ModelBuilder(snapshots=range(2)).add(*GAS_AND_OIL)
     builder.add(Limit(name="x", energy={"gas": 1.0}, at_least=4.0, at_most=12.0))
     builder.add(Limit(name="x (at least)", energy={"oil": 1.0}, at_most=15.0))
     res = builder.solve(builder.build())
@@ -561,8 +513,8 @@ def test_two_sided_limit_does_not_collide_with_similar_limit_name() -> None:
 def test_bounds_of_the_user_are_recorded() -> None:
     source = Source(dataset="contract", ref="page 3")
     limit = Limit(name="gas", energy={"gas": 1.0}, at_least=1.0, at_most=9.0, source=source)
-    builder = ModelBuilder(snapshots=range(2)).add(GAS_AND_OIL).add(limit)
-    builder.add(StorageBlock(storages=[StorageSpec(name="battery", max_hours=4.0)]))
+    builder = ModelBuilder(snapshots=range(2)).add(*GAS_AND_OIL).add(limit)
+    builder.add(Storage(name="battery", max_hours=4.0))
     table = inputs(builder.build()).set_index(["component", "parameter"])
     assert table["value"]["gas", "at_least"] == 1.0
     assert table["value"]["gas", "at_most"] == 9.0
@@ -598,10 +550,6 @@ def test_impossible_limits_are_refused(fields: dict[str, Any]) -> None:
         ({"energy": {"load": 1.0}}, "is a demand"),
         ({"capacity": {"twin": 1.0}}, r"any of \['Generator', 'Link'\]"),
         ({"energy": {("twin 2", "steam"): 1.0}}, r"no carrier 'steam'; it has \['gas', 'heat'\]"),
-        (
-            {"energy": {("dual", "steam"): 1.0}},
-            r"'dual' has no carrier 'steam'; it has \['electricity', 'gas', 'oil'\]",
-        ),
         ({"energy": {("gas", "gas"): 1.0}}, r"it has \['electricity'\]"),
         ({"energy": {("cable", "electricity"): 1.0}}, "both sides"),
         ({"energy": {"tank": 1.0}}, "bare store"),
@@ -617,16 +565,10 @@ def test_names_that_do_not_fit_are_refused(terms: dict[str, Any], message: str) 
         def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
             pass
 
-    builder = ModelBuilder(snapshots=range(1)).add(GAS_AND_OIL).add(_Cable()).add(Tank())
-    builder.add(PowerBlock(technologies=[_source("twin", "heat", 1.0)]))
+    builder = ModelBuilder(snapshots=range(1)).add(*GAS_AND_OIL).add(_Cable()).add(Tank())
+    builder.add(_source("twin", "heat", 1.0))
     builder.add(
-        ConversionBlock(
-            conversions=[
-                Converter(name=name, input="gas", outputs={"heat": 1.0})
-                for name in ("twin", "twin 2")
-            ]
-            + [DualFuel(name="dual")]
-        )
+        *(Converter(name=x, input="gas", outputs={"heat": 1.0}) for x in ("twin", "twin 2")),
     )
     builder.add(Limit.model_validate({"name": "x", "at_most": 1.0, **terms}))
     with pytest.raises(ValueError, match=message):
@@ -635,12 +577,12 @@ def test_names_that_do_not_fit_are_refused(terms: dict[str, Any], message: str) 
 
 def test_names_must_be_unique() -> None:
     limit = Limit(name="x", energy={"gas": 1.0}, at_most=1.0)
-    builder = ModelBuilder(snapshots=range(1)).add(GAS_AND_OIL).add(limit).add(limit)
+    builder = ModelBuilder(snapshots=range(1)).add(*GAS_AND_OIL).add(limit).add(limit)
     with pytest.raises(ValueError, match="already a limit named 'x'"):
         builder.build()
     with pytest.raises(RuntimeError, match=r"use add\(limit\)"):
         builder.add_limit(limit)
 
-    twins = ConversionBlock(conversions=[DualFuel(name="m"), DualFuel(name="m")])
-    with pytest.raises(ValueError, match="already a machine named 'm'"):
-        ModelBuilder(snapshots=range(1)).add(twins).build()
+    twin = Converter(name="m", input="gas", outputs={"heat": 1.0})
+    with pytest.raises(ValueError, match="already a Link named 'm'"):
+        ModelBuilder(snapshots=range(1)).add(twin, twin).build()

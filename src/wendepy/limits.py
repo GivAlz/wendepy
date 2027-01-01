@@ -26,9 +26,6 @@ if TYPE_CHECKING:
 
 __all__ = ["Limit"]
 
-# In place of a power such as "p0", in the rows of blocks: the part of its capacity a link uses.
-IN_USE = "p0/p_max_pu"
-
 _SIGNS = {"at_most": "<=", "at_least": ">=", "equal_to": "="}
 
 
@@ -58,7 +55,7 @@ class Limit(BaseModel):
     many of those slow it down: a storage often says the same thing better.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
     energy: dict[str | tuple[str, str], FiniteFloat] = Field(default_factory=dict)
@@ -84,12 +81,12 @@ class Limit(BaseModel):
             raise ValueError("per needs an energy term: a capacity is the same in every period")
         return self
 
-    def add_components(self, builder: ModelBuilder) -> None:
-        """Hand the limit to the builder, and record its bounds."""
-        builder.add_limit(self)
+    def add_components(self, builder: ModelBuilder, *, region: str | None = None) -> None:
+        """Hand the limit to the builder, for one region or all, and record its bounds."""
+        builder.add_limit(self, region=region)
         for bound in _SIGNS:
             if (value := getattr(self, bound)) is not None:
-                builder.record(self.name, bound, value, self.source)
+                builder.record(self.name, bound, value, self.source, piece="Limit")
 
     def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
         """Nothing to do: the builder writes all limits together."""
@@ -112,8 +109,8 @@ def add_row(
     its name with a demand. A term holds no value of the network, such as an efficiency, so that
     edits made after ``build()`` count.
 
-    A ``whole`` row ties the parts of one machine together ("both modes have the same size"). It
-    means nothing if only some of them are active, so ``write()`` refuses that.
+    A ``whole`` row ties the parts of one piece together ("charging and discharging have the same
+    power"). It means nothing if only some of them are active, so ``write()`` refuses that.
     """
     rows = n.meta.setdefault("limits", {})
     if name in rows:
@@ -122,35 +119,28 @@ def add_row(
     rows[name] = {"terms": [list(term) for term in terms], **bounds, "per": per, "whole": whole}
 
 
-def _find(n: pypsa.Network, name: str) -> dict[str, list[str]]:
-    """Return the components called ``name`` by kind. A machine with several modes has several."""
-    found = {
-        kind: [name]
-        for kind in ("Generator", "Link", "Store", "Load")
-        if name in n.components[kind].static.index
-    }
-    if name in (machines := n.meta.get("conversions", {})):
-        found["Link"] = list(machines[name])
-    return found
+def _lookup(n: pypsa.Network, name: str, prefixes: Sequence[str]) -> tuple[str, list[str]]:
+    """Return the kind of ``name`` and its components: one per region, or only the exact one."""
 
+    def find(names: Sequence[str]) -> dict[str, list[str]]:
+        found = {
+            kind: [x for x in names if x in n.components[kind].static.index]
+            for kind in ("Generator", "Link", "Load", "Store")
+        }
+        return {kind: parts for kind, parts in found.items() if parts}
 
-def _lookup(n: pypsa.Network, name: str, prefixes: Sequence[str]) -> tuple[str, list[list[str]]]:
-    """Return the kind of ``name`` and its components: a list per region, or only the exact one."""
-    found = [_find(n, name)]
-    if not found[0]:
-        found = [_find(n, prefix + name) for prefix in prefixes]
-    kinds = sorted({kind for by_kind in found for kind in by_kind})
-    if not kinds:
-        names = set(n.meta.get("conversions", {})).union(
-            *(n.components[kind].static.index for kind in ("Generator", "Link", "Store"))
-        )
+    found = find([name]) or find([prefix + name for prefix in prefixes])
+    if not found:
+        names = {
+            x for kind in ("Generator", "Link", "Store") for x in n.components[kind].static.index
+        }
         raise ValueError(f"nothing is named {name!r}; available: {sorted(names)}")
-    if kinds == ["Load"]:
+    found.pop("Load", None)
+    if not found:
         raise ValueError(f"{name!r} is a demand, which is fixed: there is nothing to limit")
-    kinds = [kind for kind in kinds if kind != "Load"]
-    if len(kinds) > 1:
-        raise ValueError(f"{name!r} could be any of {kinds}; give them different names")
-    return kinds[0], [by_kind[kinds[0]] for by_kind in found if kinds[0] in by_kind]
+    if len(found) > 1:
+        raise ValueError(f"{name!r} could be any of {list(found)}; give them different names")
+    return next(iter(found.items()))
 
 
 def _carriers(n: pypsa.Network, kind: str, name: str) -> dict[str, str]:
@@ -160,28 +150,25 @@ def _carriers(n: pypsa.Network, kind: str, name: str) -> dict[str, str]:
     return {p: n.buses.at[bus, "carrier"] for p, bus in buses.items() if bus in n.buses.index}
 
 
-def _flows(
-    n: pypsa.Network, kind: str, names: list[str], carrier: str | None, label: str
-) -> list[tuple[str, str, str]]:
-    """Return ``(kind, component, power)`` for each flow that makes up an energy term."""
+def _flow(
+    n: pypsa.Network, kind: str, name: str, carrier: str | None, label: str
+) -> tuple[str, str, str]:
+    """Return ``(kind, component, power)`` of the flow that an energy term stands for."""
     if kind == "Store":
-        kind, names = "Link", [f"{name}_discharge" for name in names]
-        if not set(names) <= set(n.meta.get("storage_discharge", [])):
+        kind, name = "Link", f"{name}_discharge"
+        if name not in n.meta.get("storage_discharge", []):
             raise ValueError("the energy of a bare store is not defined; name its links instead")
     if carrier is None:
-        rated = balance.rated_ports(n)
-        return [(kind, name, rated[name] if kind == "Link" else "p") for name in names]
-    flows = []
-    for name in names:
-        carriers = _carriers(n, kind, name)
-        matches = [power for power, other in carriers.items() if other == carrier]
-        if len(matches) > 1:
-            raise ValueError(f"{name!r} has {carrier!r} on both sides; use its name alone")
-        flows += [(kind, name, power) for power in matches]
-    if not flows:
-        has = sorted({c for name in names for c in _carriers(n, kind, name).values()})
-        raise ValueError(f"{label!r} has no carrier {carrier!r}; it has {has}")
-    return flows
+        return kind, name, balance.rated_ports(n)[name] if kind == "Link" else "p"
+    carriers = _carriers(n, kind, name)
+    matches = [power for power, other in carriers.items() if other == carrier]
+    if len(matches) > 1:
+        raise ValueError(f"{name!r} has {carrier!r} on both sides; use its name alone")
+    if not matches:
+        raise ValueError(
+            f"{label!r} has no carrier {carrier!r}; it has {sorted(set(carriers.values()))}"
+        )
+    return kind, name, matches[0]
 
 
 def resolve(n: pypsa.Network, limit: Limit, prefixes: Sequence[str]) -> None:
@@ -192,14 +179,13 @@ def resolve(n: pypsa.Network, limit: Limit, prefixes: Sequence[str]) -> None:
             raise ValueError(f"per={limit.per!r} needs snapshots with dates")
         for key, factor in limit.energy.items():
             name, carrier = key if isinstance(key, tuple) else (key, None)
-            kind, groups = _lookup(n, name, prefixes)
-            for group in groups:
-                terms += [(*flow, factor) for flow in _flows(n, kind, group, carrier, name)]
+            kind, parts = _lookup(n, name, prefixes)
+            for part in parts:
+                terms.append((*_flow(n, kind, part, carrier, name), factor))
         for name, factor in limit.capacity.items():
-            kind, groups = _lookup(n, name, prefixes)
+            kind, parts = _lookup(n, name, prefixes)
             nom = "e_nom" if kind == "Store" else "p_nom"
-            # All modes of a machine have the same size: count the first.
-            terms += [(kind, group[0], nom, factor) for group in groups]
+            terms += [(kind, part, nom, factor) for part in parts]
     except ValueError as error:
         raise ValueError(f"limit {limit.name!r}: {error}") from None
     add_row(n, limit.name, terms, **limit.model_dump(include={*_SIGNS, "per"}), whole=False)
@@ -209,11 +195,9 @@ def _per_variable(n: pypsa.Network, component: str, power: str) -> float | pd.Se
     """Return the amount of ``power`` per unit of a link's variable, which is its input."""
     if power == "p0":
         return 1.0
-    attribute = {IN_USE: "p_max_pu", "p1": "efficiency"}.get(power, f"efficiency{power[1:]}")
+    attribute = "efficiency" if power == "p1" else f"efficiency{power[1:]}"
     only = pd.Index([component])
-    values = n.get_switchable_as_dense("Link", attribute, inds=only)[component]
-    if power == IN_USE:  # where p_max_pu is 0, so is the input
-        return (1 / values.where(values > 0)).fillna(0.0)
+    values: pd.Series[Any] = n.get_switchable_as_dense("Link", attribute, inds=only)[component]
     return values.abs()
 
 
