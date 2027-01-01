@@ -190,7 +190,7 @@ class ConversionBlock:
             # PyPSA limits the input: input <= p_nom * p_max_pu. We want to limit the rated flow,
             # input * rated <= p_nom * available. Dividing by `rated` in p_max_pu keeps p_nom, and
             # the cost per unit of it, in rated units.
-            n.add(
+            builder.add_component(
                 "Link",
                 link,
                 bus0=builder.ensure_bus(region, mode.input),
@@ -207,6 +207,7 @@ class ConversionBlock:
             )
             builder.record(link, "rated_on", rated_on, machine.source)
             links.append(link)
+        n.meta.setdefault("conversions", []).extend(links)
         if len(links) > 1:
             n.meta.setdefault("shared_capacity", {})[name] = links
 

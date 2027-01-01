@@ -4,7 +4,7 @@
 
 from wendepy import blocks, builder, econ, solvers, specs, verify
 from wendepy.builder import Block, ModelBuilder, Results, inputs
-from wendepy.specs import DemandSpec, RegionGraph, Source, StorageSpec, TechnologySpec
+from wendepy.specs import DemandSpec, RegionGraph, SinkSpec, Source, StorageSpec, TechnologySpec
 
 __version__ = "0.1.0.dev0"
 
@@ -14,6 +14,7 @@ __all__ = [
     "ModelBuilder",
     "RegionGraph",
     "Results",
+    "SinkSpec",
     "Source",
     "StorageSpec",
     "TechnologySpec",

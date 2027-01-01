@@ -15,6 +15,7 @@ __all__ = [
     "Asset",
     "DemandSpec",
     "RegionGraph",
+    "SinkSpec",
     "Source",
     "StorageSpec",
     "TechnologySpec",
@@ -136,6 +137,34 @@ class DemandSpec(BaseModel):
 
     @model_validator(mode="after")
     def _validate_name(self) -> DemandSpec:
+        if not self.name.strip():
+            raise ValueError("name must be non-empty")
+        return self
+
+
+class SinkSpec(BaseModel):
+    """A place where a carrier may leave the model, in the hours the solver picks.
+
+    The same piece is a CO2 cap (``e_sum_max``), a CO2 price (``marginal_cost=80``), an export
+    (``marginal_cost=-50``) or wasted heat (all defaults).
+
+    ``marginal_cost`` is paid per unit taken, as in the other specs: negative means income.
+    ``p_nom_max`` limits the power in every hour. ``e_sum_max`` limits the total over all snapshots,
+    each counted with the hours it stands for. With several regions, both are split by region
+    weight, and each region has to keep to its own share.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    carrier: str = "electricity"
+    marginal_cost: float = Field(default=0.0, allow_inf_nan=False)
+    p_nom_max: float = Field(default=math.inf, ge=0.0)
+    e_sum_max: float = Field(default=math.inf, ge=0.0)
+    source: Source | None = None
+
+    @model_validator(mode="after")
+    def _validate_name(self) -> SinkSpec:
         if not self.name.strip():
             raise ValueError("name must be non-empty")
         return self

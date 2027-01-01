@@ -45,7 +45,7 @@ class StorageBlock:
                 # the discharge link is the store side: divide by the efficiency.
                 eta = spec.efficiency_discharge
 
-                n.add(
+                builder.add_component(
                     "Store",
                     store_name,
                     bus=store_bus,
@@ -58,7 +58,7 @@ class StorageBlock:
                     standing_loss=spec.standing_loss,
                     capital_cost=spec.annualized_energy_cost(),
                 )
-                n.add(
+                builder.add_component(
                     "Link",
                     charge_name,
                     bus0=main_bus,
@@ -70,7 +70,7 @@ class StorageBlock:
                     p_nom_max=p_nom_max,
                     capital_cost=0.0,
                 )
-                n.add(
+                builder.add_component(
                     "Link",
                     discharge_name,
                     bus0=store_bus,
@@ -82,6 +82,7 @@ class StorageBlock:
                     p_nom_max=p_nom_max / eta,
                     capital_cost=spec.annualized_power_cost() * eta,
                 )
+                n.meta.setdefault("storage_discharge", []).append(discharge_name)
                 if spec.symmetric_power:
                     n.meta.setdefault("symmetric_storage", []).append([charge_name, discharge_name])
 
