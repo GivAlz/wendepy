@@ -10,13 +10,14 @@ import linopy
 
 from wendepy.blocks.power import _scale
 from wendepy.builder import ModelBuilder
+from wendepy.limits import add_row
 from wendepy.specs import StorageSpec
 
 __all__ = ["StorageBlock"]
 
 
 class StorageBlock:
-    """Adds stores with charge/discharge links and optional symmetry or duration constraints."""
+    """Adds stores with charge/discharge links and optional limits on symmetry or duration."""
 
     def __init__(self, *, storages: Sequence[StorageSpec] = ()) -> None:
         self.storages = tuple(storages)
@@ -84,7 +85,25 @@ class StorageBlock:
                 )
                 n.meta.setdefault("storage_discharge", []).append(discharge_name)
                 if spec.symmetric_power:
-                    n.meta.setdefault("symmetric_storage", []).append([charge_name, discharge_name])
+                    add_row(
+                        n,
+                        f"{store_name}: equal charge and discharge power",
+                        [
+                            ("Link", charge_name, "p_nom", 1.0),
+                            ("Link", discharge_name, "p_nom", -1.0),
+                        ],
+                        equal_to=0.0,
+                    )
+                if spec.max_hours is not None:
+                    add_row(
+                        n,
+                        f"{store_name}: max_hours",
+                        [
+                            ("Store", store_name, "e_nom", 1.0),
+                            ("Link", discharge_name, "p_nom", -spec.max_hours),
+                        ],
+                        at_most=0.0,
+                    )
 
                 builder.record(store_name, "capex_energy", spec.capex_energy, spec.source)
                 builder.record(store_name, "capex_power", spec.capex_power, spec.source)
@@ -97,25 +116,4 @@ class StorageBlock:
                 builder.record(store_name, "wacc", spec.wacc, spec.source)
 
     def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
-        """Attach optional symmetric power and maximum energy-to-power ratio constraints."""
-        for region in builder.regions.nodes:
-            for spec in self.storages:
-                eta = spec.efficiency_discharge
-                store_name = builder.component_name(region, spec.name)
-                charge_name = builder.component_name(region, f"{spec.name}_charge")
-                discharge_name = builder.component_name(region, f"{spec.name}_discharge")
-
-                if spec.symmetric_power and spec.p_nom_extendable:
-                    link_p = model.variables["Link-p_nom"]
-                    model.add_constraints(
-                        link_p.at[charge_name] - eta * link_p.at[discharge_name] == 0,
-                        name=f"Storage-symmetric-{store_name}",
-                    )
-                if spec.max_hours is not None and spec.e_nom_extendable and spec.p_nom_extendable:
-                    store_e = model.variables["Store-e_nom"]
-                    link_p = model.variables["Link-p_nom"]
-                    model.add_constraints(
-                        store_e.at[store_name] - spec.max_hours * eta * link_p.at[discharge_name]
-                        <= 0,
-                        name=f"Storage-max-hours-{store_name}",
-                    )
+        """Nothing to do: the builder writes all limits together."""

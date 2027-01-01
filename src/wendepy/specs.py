@@ -102,7 +102,7 @@ class StorageSpec(BaseModel):
     p_nom_extendable: bool = True
     p_nom_max: float = Field(default=math.inf, gt=0.0)
     symmetric_power: bool = True
-    max_hours: float | None = Field(default=None, gt=0.0)
+    max_hours: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     source: Source | None = None
 
     @model_validator(mode="after")

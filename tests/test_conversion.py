@@ -200,7 +200,7 @@ def test_modes_share_one_capacity_that_is_paid_once() -> None:
 
     # Tampering one mode's capacity without the other is caught by balance.check.
     n.links.loc["chp_heat", "p_nom_opt"] = 50.0
-    with pytest.raises(RuntimeError, match="different capacities"):
+    with pytest.raises(RuntimeError, match="same capacity"):
         balance.check(n)
     n.links.loc["chp_heat", "p_nom_opt"] = 10.0
 
@@ -209,7 +209,7 @@ def test_modes_share_one_capacity_that_is_paid_once() -> None:
     n.links.loc[["chp_power", "chp_heat"], "p_nom_opt"] = 9.0
     for link in ("chp_power", "chp_heat"):
         n.links_t.p_max_pu[link] = [2.0, 2.0, 1.0]
-    with pytest.raises(RuntimeError, match="modes above their shared capacity"):
+    with pytest.raises(RuntimeError, match="modes share one capacity"):
         balance.check(n)
 
 
@@ -232,13 +232,13 @@ def test_shared_capacity_holds_when_fixed_and_after_an_edit_and_by_region() -> N
     n.links.loc[["chp_power", "chp_heat"], "p_nom"] = 10.0
     assert builder.solve(n).solve.ok
 
-    # Inconsistent edits across modes are rejected.
+    # Different fixed sizes are rejected. A mode that is free takes the size of the fixed one.
     n.links.loc["chp_heat", "p_nom"] = 5.0
-    with pytest.raises(ValueError, match="equal p_nom"):
+    with pytest.raises(ValueError, match="chp_heat: same capacity as chp_power"):
         builder.solve(n)
     n.links.loc["chp_heat", "p_nom_extendable"] = True
-    with pytest.raises(ValueError, match="all be extendable or all fixed"):
-        builder.solve(n)
+    assert builder.solve(n).solve.ok
+    assert math.isclose(n.links.at["chp_heat", "p_nom_opt"], 10.0)
 
     regions = RegionGraph(nodes=("a", "b"), weights={"a": 0.25, "b": 0.75})
     builder, n = _chp(regions)
