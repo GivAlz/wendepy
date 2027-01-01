@@ -88,10 +88,21 @@ PER_DAY = Limit(name="grid", energy={"grid": 1.0}, at_most=5.0, per="day")
         [HeatPump(name="pump", rated_on="heat")],
         [TwoModes(name="plant")],
         [*(Sink(name=s, e_sum_max=5.0) for s in ("a", "b"))],
+        [Supply(name="hydro", p_min_pu=0.1, e_sum_min=1.0, e_sum_max=5.0)],
+        [Limit(name="q", energy={"grid": 1.0}, at_most={"2025Q1": 5.0}, per="quarter")],
         [Limit(name="run", energy={"grid": 1.0}, capacity={"gas": 1.0}, at_most=5.0)],
         [Limit(name="hour", energy={"grid": 1.0}, at_most=5.0, per="hour")],
     ],
-    ids=["battery", "heat pump", "two modes", "yearly sinks", "limit per run", "limit per hour"],
+    ids=[
+        "battery",
+        "heat pump",
+        "two modes",
+        "yearly sinks",
+        "source with limits",
+        "limit per quarter",
+        "limit per run",
+        "limit per hour",
+    ],
 )
 def test_long_rows_do_not_grow_with_the_snapshots(blocks: Sequence[Block]) -> None:
     assert _count(blocks, days=1) == _count(blocks, days=2)

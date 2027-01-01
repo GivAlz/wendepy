@@ -28,6 +28,9 @@ __all__ = ["Limit"]
 
 _SIGNS = {"at_most": "<=", "at_least": ">=", "equal_to": "="}
 
+Bound = FiniteFloat | dict[str, FiniteFloat]
+"""One number, or one for each period: ``{"2025Q1": 11.4, "2025Q2": 9.9}``."""
+
 
 class Limit(BaseModel):
     """A weighted sum of energy and capacity that is at most, at least or equal to a number.
@@ -51,6 +54,14 @@ class Limit(BaseModel):
     with dates, and count each snapshot with the hours it stands for. ``"hour"`` limits the power in
     every snapshot. A period that the run covers only in part still gets the full limit.
 
+    A bound is one number for all periods, or one for each of them, such as the water of a river::
+
+        Limit(name="water", energy={"hydro": 1.0}, at_most={"2025Q1": 9.0, "2025Q2": 7.0},
+              per="quarter")
+
+    Days are written ``"2025-01-31"``, months ``"2025-01"``, quarters ``"2025Q1"`` and years
+    ``"2025"``. All periods of the run must be there, and no others.
+
     Limits over long periods cost the solver little. One per day adds a long row for every day, and
     many of those slow it down: a storage often says the same thing better.
     """
@@ -60,9 +71,9 @@ class Limit(BaseModel):
     name: str
     energy: dict[str | tuple[str, str], FiniteFloat] = Field(default_factory=dict)
     capacity: dict[str, FiniteFloat] = Field(default_factory=dict)
-    at_most: FiniteFloat | None = None
-    at_least: FiniteFloat | None = None
-    equal_to: FiniteFloat | None = None
+    at_most: Bound | None = None
+    at_least: Bound | None = None
+    equal_to: Bound | None = None
     per: Literal["hour", "day", "month", "quarter", "year"] | None = None
     source: Source | None = None
 
@@ -75,8 +86,16 @@ class Limit(BaseModel):
             raise ValueError("a limit needs at least one term, and no factor may be 0")
         if (self.equal_to is None) == (self.at_most is None and self.at_least is None):
             raise ValueError("give at_most, at_least or both, or equal_to alone")
-        if self.at_least is not None and self.at_most is not None and self.at_least > self.at_most:
-            raise ValueError(f"at_least ({self.at_least}) cannot exceed at_most ({self.at_most})")
+        bounds = (self.at_least, self.at_most, self.equal_to)
+        periods = {period for bound in bounds if isinstance(bound, dict) for period in bound}
+        if any(isinstance(bound, dict) for bound in bounds) and self.per in (None, "hour"):
+            raise ValueError("one number for each period needs per: a day, month, quarter or year")
+        for period in sorted(periods) or [""]:
+            low, high = _in_period(self.at_least, period), _in_period(self.at_most, period)
+            if low is not None and high is not None and low > high:
+                raise ValueError(
+                    f"at_least ({low}) cannot exceed at_most ({high}){period and f' in {period}'}"
+                )
         if self.per is not None and not self.energy:
             raise ValueError("per needs an energy term: a capacity is the same in every period")
         return self
@@ -85,11 +104,23 @@ class Limit(BaseModel):
         """Hand the limit to the builder, for one region or all, and record its bounds."""
         builder.add_limit(self, region=region)
         for bound in _SIGNS:
-            if (value := getattr(self, bound)) is not None:
-                builder.record(self.name, bound, value, self.source, element="Limit")
+            value = getattr(self, bound)
+            rows = (
+                {f"{bound} {period}": x for period, x in value.items()}
+                if isinstance(value, dict)
+                else {bound: value}
+            )
+            for parameter, number in rows.items():
+                if number is not None:
+                    builder.record(self.name, parameter, number, self.source, element="Limit")
 
     def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
         """Nothing to do: the builder writes all limits together."""
+
+
+def _in_period(bound: Bound | None, period: str) -> float | None:
+    """Return the number of a bound for one period, or ``None`` if it has none."""
+    return bound.get(period) if isinstance(bound, dict) else bound
 
 
 def add_row(
@@ -97,9 +128,9 @@ def add_row(
     name: str,
     terms: Iterable[Sequence[Any]],
     *,
-    at_most: float | None = None,
-    at_least: float | None = None,
-    equal_to: float | None = None,
+    at_most: Bound | None = None,
+    at_least: Bound | None = None,
+    equal_to: Bound | None = None,
     per: str | None = None,
     whole: bool = True,
 ) -> None:
@@ -201,6 +232,19 @@ def _per_variable(n: pypsa.Network, component: str, power: str) -> float | pd.Se
     return values.abs()
 
 
+def _by_period(name: str, bound: str, value: Any, hours: Any) -> float | pd.Series[Any]:
+    """Return a bound as a number, or as one number for each period in the index of ``hours``."""
+    if not isinstance(value, dict):
+        return float(value)
+    missing, unknown = sorted(set(hours.index) - set(value)), sorted(set(value) - set(hours.index))
+    if missing or unknown:
+        raise ValueError(
+            f"limit {name!r}: {bound} must have one number for each period of the run; "
+            f"missing: {missing}, not in the run: {unknown}"
+        )
+    return pd.Series(value, dtype=float).reindex(hours.index)
+
+
 def write(n: pypsa.Network, model: linopy.Model) -> None:
     """Add the rows of ``n.meta["limits"]`` to ``model``, using the network as it is now.
 
@@ -239,29 +283,33 @@ def write(n: pypsa.Network, model: linopy.Model) -> None:
 
         hours: Any = 1.0
         left: Any = sum(flows)
-        if flows and row["per"] is None:
-            hours = float(weights.sum())
-            left = (left * (weights / hours)).sum("snapshot")
-        elif flows and row["per"] != "hour":
+        if row["per"] not in (None, "hour"):
             local = pd.DatetimeIndex(n.snapshots).tz_localize(None)
             dates = local.to_period(row["per"][0].upper())  # D, M, Q or Y
             period = pd.Series(dates.astype(str), index=n.snapshots, name="period")
             hours = weights.groupby(period).sum()
-            left = (left * (weights / period.map(hours))).groupby(period).sum()
+            if flows:
+                left = (left * (weights / period.map(hours))).groupby(period).sum()
+            else:
+                hours[:] = 1.0  # sizes alone are no energy
+        elif flows and row["per"] is None:
+            hours = float(weights.sum())
+            left = (left * (weights / hours)).sum("snapshot")
         if sizes:
             left = left + sum(sizes) * (1 / hours)
 
         for bound, sign in _SIGNS.items():
             if row[bound] is None:
                 continue
-            rest = row[bound] - sum(fixed)
+            rest = _by_period(name, bound, row[bound], hours) - sum(fixed)
             if flows or sizes:
                 model.add_constraints(left, sign, rest / hours, name=f"Limit-{bound}-{name}")
                 continue
             # Nothing left for the solver to choose (all terms fixed or inactive): check it here.
             slack = max(balance.ATOL, balance.RTOL * sum(map(abs, fixed)))
-            if (sign != ">=" and rest < -slack) or (sign != "<=" and rest > slack):
+            low, high = (rest.min(), rest.max()) if isinstance(rest, pd.Series) else (rest, rest)
+            if (sign != ">=" and low < -slack) or (sign != "<=" and high > slack):
                 raise ValueError(
                     f"limit {name!r} cannot hold: nothing is free to vary, and the sum is "
-                    f"{sum(fixed):.6g}, with {bound}={row[bound]:.6g}"
+                    f"{sum(fixed):.6g}, with {bound}={row[bound]}"
                 )
