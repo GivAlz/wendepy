@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Step 2: build, inspect, solve, and verify a single-node power grid.
 
@@ -12,18 +12,17 @@ import numpy as np
 import pandas as pd
 
 from wendepy import (
-    DemandSpec,
+    Demand,
     ModelBuilder,
     RegionGraph,
     Results,
     Source,
-    StorageSpec,
-    TechnologySpec,
+    Storage,
+    Supply,
     econ,
     inputs,
     verify,
 )
-from wendepy.blocks import PowerBlock, StorageBlock
 
 
 def make_profiles(snapshots: pd.DatetimeIndex) -> pd.DataFrame:
@@ -56,53 +55,49 @@ def build_and_solve() -> Results:
     profiles = make_profiles(snapshots)
     src = Source(dataset="step-02-example", note="illustrative tutorial inputs")
 
-    technologies = [
-        TechnologySpec(
-            name="wind",
-            capex=1_200_000.0,
-            opex_fix=25_000.0,
-            lifetime=25.0,
-            wacc=0.06,
-            profile="wind",
-            source=src,
-        ),
-        TechnologySpec(
-            name="solar",
-            capex=650_000.0,
-            opex_fix=12_000.0,
-            lifetime=25.0,
-            wacc=0.06,
-            profile="solar",
-            source=src,
-        ),
-        TechnologySpec(
-            name="gas",
-            capex=700_000.0,
-            opex_fix=15_000.0,
-            marginal_cost=120.0,
-            lifetime=30.0,
-            wacc=0.06,
-            source=src,
-        ),
-    ]
-    demands = [DemandSpec(name="electricity", value=100.0, profile="load", source=src)]
-    storages = [
-        StorageSpec(
-            name="battery",
-            capex_energy=180_000.0,
-            opex_fix_energy=2_000.0,
-            capex_power=150_000.0,
-            opex_fix_power=4_000.0,
-            lifetime=15.0,
-            wacc=0.06,
-            efficiency_charge=0.95,
-            efficiency_discharge=0.95,
-            standing_loss=0.001,
-            symmetric_power=True,
-            max_hours=4.0,
-            source=src,
-        )
-    ]
+    wind = Supply(
+        name="wind",
+        capex=1_200_000.0,
+        opex_fix=25_000.0,
+        lifetime=25.0,
+        wacc=0.06,
+        profile="wind",
+        source=src,
+    )
+    solar = Supply(
+        name="solar",
+        capex=650_000.0,
+        opex_fix=12_000.0,
+        lifetime=25.0,
+        wacc=0.06,
+        profile="solar",
+        source=src,
+    )
+    gas = Supply(
+        name="gas",
+        capex=700_000.0,
+        opex_fix=15_000.0,
+        marginal_cost=120.0,
+        lifetime=30.0,
+        wacc=0.06,
+        source=src,
+    )
+    load = Demand(name="electricity", value=100.0, profile="load", source=src)
+    battery = Storage(
+        name="battery",
+        capex_energy=180_000.0,
+        opex_fix_energy=2_000.0,
+        capex_power=150_000.0,
+        opex_fix_power=4_000.0,
+        lifetime=15.0,
+        wacc=0.06,
+        efficiency_charge=0.95,
+        efficiency_discharge=0.95,
+        standing_loss=0.001,
+        symmetric_power=True,
+        max_hours=4.0,
+        source=src,
+    )
 
     builder = ModelBuilder(
         snapshots=snapshots,
@@ -110,8 +105,7 @@ def build_and_solve() -> Results:
         profiles=profiles,
         units={"power": "MW", "energy": "MWh", "money": "EUR"},
     )
-    builder.add(PowerBlock(technologies=technologies, demands=demands))
-    builder.add(StorageBlock(storages=storages))
+    builder.add(wind, solar, gas, battery, load)
 
     network = builder.build()
     return builder.solve(network)

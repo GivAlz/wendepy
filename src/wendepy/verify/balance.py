@@ -71,27 +71,25 @@ def _store_links(n: pypsa.Network) -> tuple[pd.Series[Any], pd.Series[Any]]:
         empty = pd.Series(False, index=n.links.index, dtype=bool)
         return empty, empty.copy()
     buses = set(n.stores.bus)
-    machines = n.meta.get("conversions", {}).values()
-    machine = n.links.index.isin([link for links in machines for link in links])
+    machine = n.links.index.isin(list(n.meta.get("conversions", {})))
     return n.links.bus1.isin(buses) & ~machine, n.links.bus0.isin(buses) & ~machine
 
 
 def rated_ports(n: pypsa.Network) -> pd.Series[Any]:
     """Return the power each link is rated on: its input (``"p0"``) unless a block says otherwise.
 
-    A discharge link is rated at the grid, its output. ``n.meta["conversions"]`` holds the links of
-    each machine with their rated power.
+    A discharge link is rated at the grid, its output. ``n.meta["conversions"]`` holds the rated
+    power of each machine.
     """
     ports = dict.fromkeys(n.meta.get("storage_discharge", []), "p1")
-    for links in n.meta.get("conversions", {}).values():
-        ports.update(links)
+    ports.update(n.meta.get("conversions", {}))
     return pd.Series(ports, dtype=object).reindex(n.links.index, fill_value="p0")
 
 
 def rated_share(n: pypsa.Network) -> pd.Series[Any]:
     """Return the capacity of each link per unit of ``p_nom``.
 
-    PyPSA sizes a discharge link inside the store; ``StorageSpec`` rates it at the grid.
+    PyPSA sizes a discharge link inside the store; ``Storage`` rates it at the grid.
     """
     eta = n.links.efficiency
     discharges = n.links.index.isin(n.meta.get("storage_discharge", []))
@@ -398,10 +396,6 @@ def check(
             elif kind == "Generator":
                 made = p["Generator"][component]
                 flows.append(factor * (-made if takes[component] else made))
-            elif what == "p0/p_max_pu":  # the capacity in use
-                only = pd.Index([component])
-                usable = n.get_switchable_as_dense("Link", "p_max_pu", inds=only)[component]
-                flows.append(factor * (p["Link"][component] / usable.where(usable > 0)).fillna(0.0))
             else:  # positive whether it goes in or out, unless the link itself runs backwards
                 amount = _solved(n, n.links_t[what], pd.Index([component]))[component].abs()
                 flows.append(factor * np.copysign(amount, p["Link"][component]))

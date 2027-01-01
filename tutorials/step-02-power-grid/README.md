@@ -7,7 +7,7 @@ In [Step 1](../step-01-house-solar/README.md) we modeled a single house (`kW` / 
 from the grid. Here we zoom out to a utility-scale power grid (`MW` / `MWh`) that must build and
 run *all* of its own supply: wind, solar, a gas backup plant, and a 4-hour battery.
 
-The code structure is identical — the same `ModelBuilder`, `PowerBlock`, and `StorageBlock`, just
+The code structure is identical — the same `Supply`, `Demand` and `Storage` in a `ModelBuilder`, just
 at a larger scale and with one more generator (`wind`) plus a dispatchable backup (`gas`) instead
 of an unlimited grid connection.
 

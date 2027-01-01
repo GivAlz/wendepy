@@ -6,6 +6,8 @@
 > **Question:** My house uses **4,500 kWh/year** and electricity costs **0.32 EUR/kWh**
 > (~1,440 EUR/year). Is it worth buying rooftop solar panels — and does a home battery pay off?
 
+New here? [Step 0](../step-00-how-wendepy-thinks/README.md) explains how a model is put together.
+
 This tutorial builds the answer **one piece at a time**. You can run any sub-part on its own or run
 them all together for a side-by-side comparison.
 
@@ -35,8 +37,8 @@ both wasted midday surplus and the power you still buy from the grid after sunse
 
 We model the house as one **node** with two components:
 
-- a **Load** (`household`) representing hourly electricity demand (4,500 kWh/year total), and
-- a fixed **Generator** (`grid`) representing the 10 kW utility connection at `0.32 EUR/kWh`.
+- a `Demand` (`household`) representing hourly electricity demand (4,500 kWh/year total), and
+- a `Supply` of fixed size (`grid`) representing the 10 kW utility connection at `0.32 EUR/kWh`.
 
 <details>
 <summary>What is a node (bus)?</summary>
@@ -62,10 +64,10 @@ In the baseline case, every kWh comes from the grid and the annual bill is `4,50
 ## Part 2 — Adding rooftop solar (`--part solar`)
 
 Next, we add an extendable solar array (self-consumption only — no paid export to the grid yet)
-using `TechnologySpec`:
+using `Supply`:
 
 ```python
-TechnologySpec(
+Supply(
     name="solar",
     capex=1_200.0,  # EUR/kW upfront
     opex_fix=15.0,  # EUR/kW/year maintenance
@@ -107,7 +109,7 @@ naive paper calculation, and why self-consumption is well below 100%.
 
 ## Part 3 — Adding a home battery & payback (`--part battery`)
 
-Finally, we snap a `StorageBlock` onto the exact same `ModelBuilder` — no changes to the house or
+Finally, we add a `Storage` to the exact same `ModelBuilder` — no changes to the house or
 solar setup.
 
 <details>

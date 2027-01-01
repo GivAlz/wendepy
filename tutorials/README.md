@@ -26,32 +26,23 @@ uv sync
 Verify everything works by running the first tutorial:
 
 ```bash
-uv run python tutorials/step-01-house-solar/run.py
+uv run python tutorials/step-00-how-wendepy-thinks/run.py
 ```
 
 No external data downloads are required — every tutorial generates deterministic synthetic weather
 and demand profiles in memory and solves locally with HiGHS in a few seconds.
 
-## Core Concepts
+## Start here
 
-Before opening Step 1, here is the mental model behind every model in `wendepy`:
-
-- **Node (bus):** A place where energy flowing *in* must equal energy flowing *out* in every single
-  hour. In Step 1, a node is one house. In later steps, nodes can be cities, regions, or countries
-  connected by power lines.
-- **Demand (load):** Electricity (or heat, hydrogen, etc.) that must be supplied every hour.
-- **Supply (generator):** Anything that puts energy into a node — a solar panel, a wind turbine,
-  a gas plant, or a connection to the utility grid.
-- **Storage:** Something that absorbs surplus energy now and releases it later (with small losses
-  along the way).
-- **Optimizer:** A solver that picks both *how big* to build each asset and *how to operate* it
-  hour by hour to minimize total annual cost while keeping every node balanced.
-- **Block:** A modular piece you plug into a `ModelBuilder` (`PowerBlock`, `StorageBlock`, or a
-  custom `Block` you write yourself). You compose the pieces you need without editing library code.
+[Step 0: How wendepy Thinks](step-00-how-wendepy-thinks/README.md) explains the ideas behind every
+model in `wendepy`, on an island small enough to solve by hand. The words below come up in all
+tutorials.
 
 <details>
 <summary>Quick glossary of energy-modeling terms</summary>
 
+- **Node (bus):** A place where what comes in equals what goes out, in every hour.
+- **Carrier:** What flows through a node: electricity, heat, gas, CO2.
 - **CAPEX (Capital Expenditure):** One-time upfront cost to buy and install equipment (e.g., EUR/kW
   of solar panels or EUR/kWh of battery storage).
 - **OPEX (Operational Expenditure):** Ongoing costs. *Fixed OPEX* is paid every year regardless of
@@ -72,16 +63,16 @@ Before opening Step 1, here is the mental model behind every model in `wendepy`:
 
 ## Tutorial Map
 
-Start with Step 1, then branch to the topic you want next:
+Start with Step 0 and Step 1, then branch to the topic you want next:
 
 ```mermaid
 flowchart TD
-    intro["Setup & Core Concepts (this page)"]
+    s0["step-00: How wendepy Thinks"]
     s1["step-01: House Basics — Solar & Battery"]
     s2["step-02: A Small Power Grid (Wind, Solar, Gas, Battery)"]
     s3["step-03: Your City, Day Length & Real Solar Data (to be completed)"]
 
-    intro --> s1
+    s0 --> s1
     s1 --> s2
     s1 --> s3
 
@@ -90,6 +81,8 @@ flowchart TD
 
 ### Tutorials
 
+- [step-00: How wendepy Thinks](step-00-how-wendepy-thinks/README.md) — an island with two hours:
+  solve it by hand, then in code, write a part of your own, and see how results are checked.
 - [step-01: House Basics — Solar & Battery](step-01-house-solar/README.md) — evaluate rooftop solar
   and a home battery hour by hour, compare rough paper math vs. real dispatch, and compute payback.
 - [step-02: A Small Power Grid](step-02-power-grid/README.md) — scale up from a house (kW) to a
