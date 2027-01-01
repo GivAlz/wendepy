@@ -28,10 +28,10 @@ __all__ = [
 
 @runtime_checkable
 class Block(Protocol):
-    """Anything that ``ModelBuilder.add()`` takes: a ``Piece``, a ``Limit``, or a class of your own.
+    """Anything that ``ModelBuilder.add()`` takes: an ``Element``, a ``Limit`` or your own class.
 
     Write your own only for an equation that no ``Limit`` can express. Nothing checks it after the
-    solve. For anything else, a ``Piece`` is shorter.
+    solve. For anything else, an ``Element`` is shorter.
     """
 
     def add_components(self, builder: ModelBuilder) -> None:
@@ -56,12 +56,12 @@ class Results:
 
 
 def inputs(network: pypsa.Network) -> pd.DataFrame:
-    """Return every setting of every piece, with its source, from ``network.meta['inputs']``.
+    """Return every setting of every element, with its source, from ``network.meta['inputs']``.
 
     Amounts are those of the region. A setting that nobody chose has ``default of ...`` as its
     dataset. Settings that are ``None``, which means "not used", are left out.
     """
-    columns = ["component", "piece", "parameter", "value", "dataset", "ref", "note"]
+    columns = ["component", "element", "parameter", "value", "dataset", "ref", "note"]
     records = network.meta.get("inputs", [])
     if not records:
         return pd.DataFrame(columns=columns)
@@ -116,8 +116,8 @@ def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
     """Return one row per generator, link and store.
 
     ``capacity``, ``capital_cost`` (per unit of it) and the ``energy`` of a link are on the side the
-    piece is rated on: the output of a boiler, what a battery delivers to the grid, the input of a
-    link that no piece describes. A sink has negative energy, and a store its net discharge.
+    element is rated on: the output of a boiler, what a battery delivers to the grid, the input of a
+    link that no element describes. A sink has negative energy, and a store its net discharge.
     ``cost`` is the fixed and running cost, and adds up to the cost of the system. ``curtailed`` is
     what a source with an hourly profile could have given but did not.
     """
@@ -222,18 +222,18 @@ class ModelBuilder:
         return self._network
 
     def add(self, *blocks: Block) -> ModelBuilder:
-        """Add pieces, limits or blocks of your own, and return ``self`` for chaining.
+        """Add elements, limits or blocks of your own, and return ``self`` for chaining.
 
-        A piece goes to every region, and its amounts are split by region weight.
+        An element goes to every region, and its amounts are split by region weight.
 
         Raises ``TypeError`` for anything that is not a block, such as a list of them.
         """
         for block in blocks:
             if isinstance(block, type) or not isinstance(block, Block):
                 hint = (
-                    "; unpack a list with add(*pieces)" if isinstance(block, list | tuple) else ""
+                    "; unpack a list with add(*elements)" if isinstance(block, list | tuple) else ""
                 )
-                raise TypeError(f"add() takes pieces, limits and blocks, not {block!r}{hint}")
+                raise TypeError(f"add() takes elements, limits and blocks, not {block!r}{hint}")
         self.blocks.extend(blocks)
         return self
 
@@ -328,13 +328,13 @@ class ModelBuilder:
         value: Any,
         source: Source | None = None,
         *,
-        piece: str = "",
+        element: str = "",
     ) -> None:
-        """Add a row to the table of inputs. Pieces do this by themselves, for every setting."""
+        """Add a row to the table of inputs. Elements do this by themselves, for every setting."""
         self._provenance.append(
             {
                 "component": component,
-                "piece": piece,
+                "element": element,
                 "parameter": parameter,
                 "value": value,
                 "dataset": source.dataset if source is not None else "",

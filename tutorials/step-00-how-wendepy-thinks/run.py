@@ -16,9 +16,9 @@ from wendepy import (
     Context,
     Converter,
     Demand,
+    Element,
     HeatPump,
     ModelBuilder,
-    Piece,
     Results,
     Storage,
     Supply,
@@ -38,11 +38,11 @@ diesel = Supply(name="diesel", marginal_cost=2.0)
 village = Demand(name="village", value=10.0)
 
 
-def solve(*pieces: Piece) -> Results:
-    """Build a model of these pieces, solve it, and check the solution."""
+def solve(*elements: Element) -> Results:
+    """Build a model of these elements, solve it, and check the solution."""
     units = {"power": "kW", "energy": "kWh", "water": "m3/h"}
     builder = ModelBuilder(snapshots=hours, profiles=profiles, units=units)
-    builder.add(*pieces)
+    builder.add(*elements)
     return builder.solve(builder.build(), log_to_console=False)
 
 
@@ -57,10 +57,10 @@ print(f"With a battery:    {island.cost:.0f}")
 print()
 print(island.network.generators_t.p.abs())
 
-# --- A part of your own ---------------------------------------------------------------------------
+# --- An element of your own -----------------------------------------------------------------------
 
 
-class WaterWorks(Piece):
+class WaterWorks(Element):
     """Makes drinking water from electricity, and may keep some in a tank."""
 
     water: Amount  # needed in every hour
@@ -68,7 +68,7 @@ class WaterWorks(Piece):
     water_per_kwh: float = 2.0
 
     def add_to(self, ctx: Context) -> None:
-        """Three pieces that already exist, connected by the water node."""
+        """Three elements that already exist, connected by the water node."""
         pump, tank, taps = f"{self.name} pump", f"{self.name} tank", f"{self.name} taps"
         ctx.add(
             Converter(name=pump, input="electricity", outputs={"water": self.water_per_kwh}),

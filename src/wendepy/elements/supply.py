@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import Field
 
-from wendepy.pieces.base import Amount, Asset, Context, Piece
+from wendepy.elements.base import Amount, Asset, Context, Element
 
 __all__ = ["Demand", "Sink", "Supply"]
 
@@ -40,7 +40,7 @@ class Supply(Asset):
         )
 
 
-class Demand(Piece):
+class Demand(Element):
     """An amount of a carrier that must be delivered: ``value``, times an hourly ``profile``."""
 
     carrier: str = "electricity"
@@ -58,13 +58,13 @@ class Demand(Piece):
         )
 
 
-class Sink(Piece):
+class Sink(Element):
     """A place where a carrier may leave the model, in the hours the solver picks.
 
-    The same piece is a CO2 cap (``e_sum_max``), a CO2 price (``marginal_cost=80``), an export
+    The same element is a CO2 cap (``e_sum_max``), a CO2 price (``marginal_cost=80``), an export
     (``marginal_cost=-50``) or wasted heat (all defaults).
 
-    ``marginal_cost`` is paid per unit taken, as in the other pieces: negative means income.
+    ``marginal_cost`` is paid per unit taken, as in the other elements: negative means income.
     ``p_nom_max`` limits the power in every hour. ``e_sum_max`` limits the total over all snapshots,
     each counted with the hours it stands for. With several regions, both are split by region
     weight, and each region has to keep to its own share.

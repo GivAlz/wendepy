@@ -67,7 +67,7 @@ how fast it can be filled or emptied (kW). Here only the first is limited.
 
 ## 3. The same island in code
 
-Each thing on the island is one **piece**:
+Each thing on the island is one **element**:
 
 ```python
 hours = ["noon", "night"]
@@ -85,14 +85,14 @@ village = Demand(name="village", value=10.0)
 
 The names come from [PyPSA](https://pypsa.org), the library that `wendepy` builds on.
 
-A `ModelBuilder` takes the pieces, turns them into equations, and solves them:
+A `ModelBuilder` takes the elements, turns them into equations, and solves them:
 
 ```python
-def solve(*pieces: Piece) -> Results:
-    """Build a model of these pieces, solve it, and check the solution."""
+def solve(*elements: Element) -> Results:
+    """Build a model of these elements, solve it, and check the solution."""
     units = {"power": "kW", "energy": "kWh", "water": "m3/h"}
     builder = ModelBuilder(snapshots=hours, profiles=profiles, units=units)
-    builder.add(*pieces)
+    builder.add(*elements)
     return builder.solve(builder.build(), log_to_console=False)
 
 
@@ -127,7 +127,7 @@ This is what happened in between:
 
 ```mermaid
 flowchart LR
-    pieces["Pieces<br/>solar, diesel,<br/>village, battery"] -->|"builder.add()"| builder["ModelBuilder"]
+    elements["Elements<br/>solar, diesel,<br/>village, battery"] -->|"builder.add()"| builder["ModelBuilder"]
     builder -->|"build()"| network["PyPSA network<br/>nodes and components"]
     network --> equations["Equations"]
     equations -->|"solve()"| solver["Solver"]
@@ -135,9 +135,9 @@ flowchart LR
     check --> results["Results"]
 ```
 
-There are only a few kinds of pieces:
+There are only a few kinds of elements:
 
-| Piece | What it does | Examples |
+| Element | What it does | Examples |
 |---|---|---|
 | `Supply` | A carrier enters the model | solar panels, fuel, a grid connection |
 | `Demand` | A carrier must be delivered | a village, a factory |
@@ -149,13 +149,13 @@ There are only a few kinds of pieces:
 Notice what is missing: there is no class for a gas plant or for hydrogen. A carrier is only a name,
 and a gas plant is a `Converter` from `"gas"` to `"electricity"`.
 
-## 4. A part of your own
+## 4. An element of your own
 
-The village wants drinking water, made from sea water with electricity. No piece does that, but
-three pieces together do: a machine, a tank, and the demand for water. Put them in one class:
+The village wants drinking water, made from sea water with electricity. No element does that, but
+three elements together do: a machine, a tank, and the demand for water. Put them in one class:
 
 ```python
-class WaterWorks(Piece):
+class WaterWorks(Element):
     """Makes drinking water from electricity, and may keep some in a tank."""
 
     water: Amount  # needed in every hour
@@ -163,7 +163,7 @@ class WaterWorks(Piece):
     water_per_kwh: float = 2.0
 
     def add_to(self, ctx: Context) -> None:
-        """Three pieces that already exist, connected by the water node."""
+        """Three elements that already exist, connected by the water node."""
         pump, tank, taps = f"{self.name} pump", f"{self.name} tank", f"{self.name} taps"
         ctx.add(
             Converter(name=pump, input="electricity", outputs={"water": self.water_per_kwh}),
@@ -172,7 +172,7 @@ class WaterWorks(Piece):
         )
 ```
 
-Your class is now a piece like any other:
+Your class is now an element like any other:
 
 ```python
 without_tank = solve(solar, diesel, village, battery, WaterWorks(name="water", water=4.0))
@@ -189,9 +189,13 @@ which costs 4. With a tank, all the water is made at noon from free sun. For the
 water does the job of a second battery.
 
 Nothing in the library had to change. That is the test for its design: if a new machine needs a
-change in the core, the pieces are wrong.
+change in the core, the elements are wrong.
 
-**`Amount` or `float`?** A model can have several regions, and every piece is added to each of them.
+**What if you need an equation that no element has?** Then write a `Block`, which `add()` also
+takes. You only need this if you write your own equations: a `Block` has to handle regions and
+`inputs()` by itself, and the check in section 5 does not know its equations.
+
+**`Amount` or `float`?** A model can have several regions, and every element is added to each.
 Use `Amount` for a quantity, such as 4 m³ of water: each region gets its share. Use `float` for a
 price or a ratio, which is the same everywhere. If you write a quantity as `float`, every region
 gets the full number, and `wendepy` cannot notice.
@@ -234,12 +238,12 @@ except RuntimeError as error:
 balance check 'bus balance' (in minus out) fails at electricity in snapshot night: residual 1 kW, tolerance 1e-06 kW
 ```
 
-The check covers everything made of pieces and limits. It tells you that the answer fits the model.
-It cannot tell you that the model fits reality.
+The check covers everything made of elements and limits. It tells you that the answer fits the
+model. It cannot tell you that the model fits reality.
 
 ### Every number says where it comes from
 
-`inputs()` lists every setting of every piece:
+`inputs()` lists every setting of every element:
 
 ```python
 table = inputs(with_tank.network).set_index(["component", "parameter"])
@@ -258,7 +262,7 @@ water tank e_nom           4.0      set by WaterWorks
 
 Nobody chose the last number, an interest rate of 7%, so the table says so. Here it has no effect,
 because the tank costs nothing. In a real study, look for the word "default" before you believe a
-result. For numbers you do choose, add `source=Source(dataset="...")` to the piece.
+result. For numbers you do choose, add `source=Source(dataset="...")` to the element.
 
 ### You choose where people differ
 
@@ -308,5 +312,5 @@ Solve each by hand first, then change `run.py`.
 
 </details>
 
-Next: [Step 1](../step-01-house-solar/README.md) uses the same pieces for a real question, with
+Next: [Step 1](../step-01-house-solar/README.md) uses the same elements for a real question, with
 8,760 hours instead of two: should a house buy solar panels?

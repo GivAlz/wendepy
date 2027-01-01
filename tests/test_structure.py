@@ -19,10 +19,10 @@ from wendepy import (
     Context,
     Converter,
     Demand,
+    Element,
     HeatPump,
     Limit,
     ModelBuilder,
-    Piece,
     Sink,
     Storage,
     Supply,
@@ -55,7 +55,7 @@ def _long_rows(model: linopy.Model, snapshots: int) -> int:
     return count
 
 
-class TwoModes(Piece):
+class TwoModes(Element):
     """A plant that makes electricity or heat, in any mix."""
 
     def add_to(self, ctx: Context) -> None:

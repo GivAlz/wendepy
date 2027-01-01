@@ -82,7 +82,7 @@ flowchart TD
 ### Tutorials
 
 - [step-00: How wendepy Thinks](step-00-how-wendepy-thinks/README.md) — an island with two hours:
-  solve it by hand, then in code, write a part of your own, and see how results are checked.
+  solve it by hand, then in code, write an element of your own, and see how results are checked.
 - [step-01: House Basics — Solar & Battery](step-01-house-solar/README.md) — evaluate rooftop solar
   and a home battery hour by hour, compare rough paper math vs. real dispatch, and compute payback.
 - [step-02: A Small Power Grid](step-02-power-grid/README.md) — scale up from a house (kW) to a

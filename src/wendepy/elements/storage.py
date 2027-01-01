@@ -9,13 +9,13 @@ import math
 from pydantic import Field
 
 from wendepy import econ
+from wendepy.elements.base import Amount, Context, Element
 from wendepy.limits import add_row
-from wendepy.pieces.base import Amount, Context, Piece
 
 __all__ = ["Storage"]
 
 
-class Storage(Piece):
+class Storage(Element):
     """Takes a carrier now and gives it back later: a battery, a hot water tank, a gas cavern.
 
     Power (``p_nom``, ``p_nom_max``, ``capex_power``, ``max_hours``) is rated on the carrier side:

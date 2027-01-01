@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The base class of all pieces: it loops over regions, splits amounts and records every setting."""
+"""The base class of all elements: it loops over regions, splits amounts and records settings."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from wendepy.specs import Source
 if TYPE_CHECKING:
     from wendepy.builder import ModelBuilder
 
-__all__ = ["Amount", "Asset", "Context", "Piece"]
+__all__ = ["Amount", "Asset", "Context", "Element"]
 
 _SPLIT = "an amount that is split between regions"
 
@@ -33,12 +33,12 @@ With several regions, each gets its share. A plain ``float`` is the same number 
 
 @dataclass(frozen=True)
 class Context:
-    """The region a piece is being added to, and what it can do there."""
+    """The region an element is being added to, and what it can do there."""
 
     builder: ModelBuilder
     region: str
-    piece: str = ""  # the class of the piece being added
-    inside: str = ""  # the class of the piece it is a part of, if any
+    element: str = ""  # the class of the element being added
+    inside: str = ""  # the class of the element it is a part of, if any
 
     def name(self, name: str) -> str:
         """Return the full name of a component in this region (``north:battery``)."""
@@ -52,39 +52,39 @@ class Context:
         """Return an hourly profile, preferring the one of this region (``region:key``)."""
         return self.builder.profile(self.region, key)
 
-    def add(self, *parts: Piece | Limit) -> None:
-        """Add pieces to this region only, as the parts of another piece.
+    def add(self, *parts: Element | Limit) -> None:
+        """Add elements to this region only, as the parts of another element.
 
         Their amounts are already those of the region, so they are not split again. The names in a
         ``Limit`` mean the components of this region: ``"battery"`` is ``"north:battery"`` here.
 
-        Raises ``TypeError`` for any other block, and for a piece with ``add_constraints()`` of its
-        own, because the builder would not call it.
+        Raises ``TypeError`` for any other block, and for an element with ``add_constraints()`` of
+        its own, because the builder would not call it.
         """
         for part in parts:
             if isinstance(part, Limit):
                 source = part.source
-                if source is None and self.piece:
-                    source = Source(dataset=f"set by {self.piece}")
+                if source is None and self.element:
+                    source = Source(dataset=f"set by {self.element}")
                 here = {"name": self.name(part.name), "source": source}
                 part.model_copy(update=here).add_components(self.builder, region=self.region)
                 continue
-            if not isinstance(part, Piece):
-                raise TypeError(f"only pieces and limits can be parts of a piece, not {part!r}")
+            if not isinstance(part, Element):
+                raise TypeError(f"only elements and limits can be parts, not {part!r}")
             kind = type(part)
-            if self.piece and kind.add_constraints is not Piece.add_constraints:
+            if self.element and kind.add_constraints is not Element.add_constraints:
                 raise TypeError(
                     f"{kind.__name__} has its own add_constraints(), so it cannot be a part "
-                    "of another piece; add it to the builder"
+                    "of another element; add it to the builder"
                 )
-            inner = replace(self, piece=kind.__name__, inside=self.piece)
+            inner = replace(self, element=kind.__name__, inside=self.element)
             for field in kind.model_fields:
                 value = getattr(part, field)
                 if field not in part._not_recorded and value is not None:
                     inner.record(part, field, value, inner.origin(part, field))
             part.add_to(inner)
 
-    def origin(self, part: Piece, field: str) -> Source | None:
+    def origin(self, part: Element, field: str) -> Source | None:
         """Return where the value of a setting comes from: its source, or a default nobody chose."""
         if field not in part.model_fields_set:
             return Source(dataset=f"default of {type(part).__name__}")
@@ -92,7 +92,7 @@ class Context:
             return Source(dataset=f"set by {self.inside}")
         return part.source
 
-    def record(self, part: Piece, parameter: str, value: Any, source: Source | None) -> None:
+    def record(self, part: Element, parameter: str, value: Any, source: Source | None) -> None:
         """Add a row to the table of inputs. Values that are not plain are kept as text."""
         plain = isinstance(value, (bool, int, float, str))
         self.builder.record(
@@ -100,16 +100,16 @@ class Context:
             parameter,
             value if plain else str(value),
             source,
-            piece=type(part).__name__,
+            element=type(part).__name__,
         )
 
 
-class Piece(BaseModel):
+class Element(BaseModel):
     """Anything that stands in a region: a source, a battery, a machine, or a mix of them.
 
     To write your own, list its settings and say in ``add_to()`` what it consists of::
 
-        class ElectricCars(Piece):
+        class ElectricCars(Element):
             cars: Amount
 
             def add_to(self, ctx: Context) -> None:
@@ -139,10 +139,10 @@ class Piece(BaseModel):
 
     @abstractmethod
     def add_to(self, ctx: Context) -> None:
-        """Add this piece to one region: ``ctx.add()`` for pieces, ``ctx.builder`` for the rest."""
+        """Add this element to one region: ``ctx.add()`` for elements, else ``ctx.builder``."""
 
     def add_components(self, builder: ModelBuilder) -> None:
-        """Add the piece to every region, split by weight."""
+        """Add the element to every region, split by weight."""
         for region in builder.regions.nodes:
             Context(builder, region).add(self._share(builder.regions.weight(region)))
 
@@ -172,7 +172,7 @@ def _mentions_amount(annotation: Any) -> bool:
     return any(arg == _SPLIT or _mentions_amount(arg) for arg in get_args(annotation))
 
 
-class Asset(Piece):
+class Asset(Element):
     """What everything with a size and a price has in common."""
 
     capex: float = Field(default=0.0, ge=0.0)
