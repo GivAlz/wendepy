@@ -8,6 +8,15 @@ Each step is a small, runnable Python script paired with a short walkthrough and
 
 ## Setup
 
+You need [uv](https://docs.astral.sh/uv/), a tool that installs Python and Python packages. It reads
+the exact package versions this project uses and puts them in a `.venv` folder inside the
+repository, so your other Python projects are not affected. You do not need to install Python first:
+if the right version is missing, uv downloads it.
+
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/) by following the instructions
+for your system. The commands below are the same on Linux, macOS and Windows. Our automatic tests
+run on Linux only, so please open an issue if something fails on your system.
+
 Install dependencies once from the repository root:
 
 ```bash
