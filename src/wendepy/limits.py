@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Limits on sums of energy and capacity: the only extra constraints that the library writes.
 

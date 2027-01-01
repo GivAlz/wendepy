@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """The equation rule, which keeps models fast to solve.
 

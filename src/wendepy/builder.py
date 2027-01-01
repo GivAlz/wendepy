@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Composable model assembly protocol, builder, provenance table, and result container."""
 

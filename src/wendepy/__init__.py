@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Composable, auditable, and independently verified energy-transition modeling."""
 
