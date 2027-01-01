@@ -19,7 +19,7 @@ from wendepy import (
     TechnologySpec,
     inputs,
 )
-from wendepy.blocks import PowerBlock, StorageBlock
+from wendepy.blocks import ConversionBlock, Converter, PowerBlock, StorageBlock
 from wendepy.verify import balance
 
 
@@ -327,3 +327,54 @@ def test_store_of_a_mass_carrier_keeps_its_unit_and_has_no_energy_loss() -> None
 
     with pytest.raises(ValueError, match="unit"):
         ModelBuilder(snapshots=range(2)).add(tank).add(CO2Source()).build()
+
+
+@pytest.mark.parametrize(
+    ("blocks", "match"),
+    [
+        ([PowerBlock(technologies=[TechnologySpec(name="gas")])], "Generator named 'gas'"),
+        (
+            [
+                StorageBlock(storages=[StorageSpec(name="battery")]),
+                ConversionBlock(
+                    conversions=[
+                        Converter(name="battery_charge", input="gas", outputs={"heat": 1.0})
+                    ]
+                ),
+            ],
+            "Link named 'battery_charge'",
+        ),
+    ],
+)
+def test_repeated_component_name_raises(blocks: list[Block], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _gas_builder(*blocks).build()
+
+
+def test_kinds_have_their_own_names_and_a_builder_can_build_twice() -> None:
+    builder = ModelBuilder(snapshots=range(1))
+    builder.add(
+        PowerBlock(
+            technologies=[TechnologySpec(name="heat", carrier="heat", marginal_cost=1.0)],
+            demands=[DemandSpec(name="heat", carrier="heat", value=1.0)],
+        )
+    )
+    for _ in range(2):
+        n = builder.build()
+        assert list(n.generators.index) == list(n.loads.index) == ["heat"]
+
+
+def test_buses_know_their_region() -> None:
+    regions = RegionGraph(nodes=("north", "south"), weights={"north": 0.5, "south": 0.5})
+    builder = ModelBuilder(snapshots=range(1), regions=regions)
+    builder.add(
+        PowerBlock(
+            technologies=[TechnologySpec(name="gas", marginal_cost=1.0)],
+            demands=[DemandSpec(name="load", value=1.0)],
+        )
+    )
+    n = builder.build()
+    assert n.buses["location"].to_dict() == {
+        "north:electricity": "north",
+        "south:electricity": "south",
+    }

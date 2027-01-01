@@ -62,12 +62,17 @@ def _by_bus(n: pypsa.Network, terms: list[tuple[pd.DataFrame, pd.Series[Any]]]) 
 
 
 def _store_links(n: pypsa.Network) -> tuple[pd.Series[Any], pd.Series[Any]]:
-    """Boolean masks for links that charge a store (feed its bus) and discharge it."""
+    """Boolean masks for links that charge a store (feed its bus) and discharge it.
+
+    Machines listed in ``n.meta["conversions"]`` are neither, even if they fill or empty a store: an
+    electrolyzer that feeds a hydrogen tank is still a conversion.
+    """
     if n.links.empty or n.stores.empty:
         empty = pd.Series(False, index=n.links.index, dtype=bool)
         return empty, empty.copy()
     buses = set(n.stores.bus)
-    return n.links.bus1.isin(buses), n.links.bus0.isin(buses)
+    machine = n.links.index.isin(n.meta.get("conversions", []))
+    return n.links.bus1.isin(buses) & ~machine, n.links.bus0.isin(buses) & ~machine
 
 
 def _standing_loss(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -157,7 +162,15 @@ def annual(n: pypsa.Network) -> pd.DataFrame:
 
     parts: list[pd.DataFrame] = []
     if not n.generators.empty:
-        parts.append(_rows("generation", hours @ p["Generator"], n.generators.bus))
+        p_min = n.get_switchable_as_dense("Generator", "p_min_pu").reindex(
+            index=n.snapshots, columns=n.generators.index
+        )
+        p_max = n.get_switchable_as_dense("Generator", "p_max_pu").reindex(
+            index=n.snapshots, columns=n.generators.index
+        )
+        only_takes = (p_min < 0).any(axis=0) & (p_max <= 0).all(axis=0)
+        flow = only_takes.map({True: "sink", False: "generation"})
+        parts.append(_rows(flow, hours @ p["Generator"], n.generators.bus))
     if not n.loads.empty:
         parts.append(_rows("demand", -(hours @ p["Load"]), n.loads.bus))
 

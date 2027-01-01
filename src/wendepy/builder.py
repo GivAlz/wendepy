@@ -105,7 +105,27 @@ def _fixed_capital_cost(network: pypsa.Network) -> float:
 
 
 def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
+    """Return one row per generator, link and store.
+
+    ``capacity`` and ``capital_cost`` (per unit of it) are on the side the spec is rated on.
+    ``cost`` is the fixed and running cost, and adds up to the cost of the system. ``curtailed`` is
+    what a source with an hourly profile could have given but did not.
+    """
     hours = network.snapshot_weightings["generators"]
+    costs = network.statistics.system_cost(groupby=False, round=15)
+    discharge_links = set(network.meta.get("storage_discharge", ()))
+    limits = network.generators_t.p_max_pu.reindex(
+        index=network.snapshots,
+        columns=network.generators_t.p_max_pu.columns.intersection(network.generators.index),
+    )
+    if not limits.empty:
+        possible = limits.clip(lower=0.0) * network.generators.p_nom_opt.reindex(limits.columns)
+        dispatched = network.generators_t.p.reindex(
+            index=network.snapshots, columns=limits.columns, fill_value=0.0
+        ).clip(lower=0.0)
+        curtailed = hours @ (possible - dispatched).clip(lower=0.0)
+    else:
+        curtailed = pd.Series(dtype=float)
     rows: list[dict[str, Any]] = []
     specs = (
         ("Generator", network.generators, network.generators_t.p, "bus", "p_nom"),
@@ -118,18 +138,34 @@ def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
         aligned = dispatch.reindex(index=network.snapshots, columns=static.index)
         energy = hours @ aligned
         for name in static.index:
+            # PyPSA sizes a discharge link inside the store; StorageSpec rates it at the grid.
+            discharges = kind == "Link" and name in discharge_links
+            eta = float(static.loc[name, "efficiency"]) if discharges else 1.0
+            rated = eta if eta > 0 else 1.0  # an edit after build() can set it to 0
             rows.append(
                 {
                     "kind": kind,
                     "name": name,
                     "bus": static.loc[name, bus_col],
-                    "capacity": float(static.loc[name, f"{nom}_opt"]),
+                    "capacity": float(static.loc[name, f"{nom}_opt"]) * rated,
                     "extendable": bool(static.loc[name, f"{nom}_extendable"]),
-                    "capital_cost": float(static.loc[name, "capital_cost"]),
+                    "capital_cost": float(static.loc[name, "capital_cost"]) / rated,
                     "energy": float(energy.loc[name]),
+                    "curtailed": float(curtailed.get(name, 0.0)) if kind == "Generator" else 0.0,
+                    "cost": float(costs.get((kind, name), 0.0)),
                 }
             )
-    columns = ["kind", "name", "bus", "capacity", "extendable", "capital_cost", "energy"]
+    columns = [
+        "kind",
+        "name",
+        "bus",
+        "capacity",
+        "extendable",
+        "capital_cost",
+        "energy",
+        "curtailed",
+        "cost",
+    ]
     if not rows:
         return pd.DataFrame(columns=columns).set_index(["kind", "name"])
     return pd.DataFrame(rows, columns=columns).set_index(["kind", "name"])
@@ -207,6 +243,7 @@ class ModelBuilder:
                 name,
                 carrier=carrier,
                 unit=unit or default_unit,
+                location=region,
             )
         elif unit is not None and n.buses.at[name, "unit"] != unit:
             raise ValueError(
@@ -214,6 +251,18 @@ class ModelBuilder:
                 f"{unit!r}; add the block that sets the unit first"
             )
         return name
+
+    def add_component(self, kind: str, name: str, **attributes: Any) -> None:
+        """Add a component to the active network, refusing a name its ``kind`` already has.
+
+        PyPSA would only log a warning and skip the second one, so its spec would be lost. Blocks of
+        your own should add their components here too.
+
+        Raises ``ValueError`` if ``kind`` already has ``name``.
+        """
+        if name in self.network.c[kind].static.index:
+            raise ValueError(f"there is already a {kind} named {name!r}")
+        self.network.add(kind, name, **attributes)
 
     def profile(self, region: str, key: str) -> pd.Series[Any]:
         """Look up a time-series profile for ``region`` (checking ``region:key`` then ``key``)."""
