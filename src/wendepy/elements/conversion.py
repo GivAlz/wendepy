@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field
 
-from wendepy.pieces.base import Asset, Context
+from wendepy.elements.base import Asset, Context
 from wendepy.specs import Source
 
 __all__ = ["Conversion", "Converter", "HeatPump"]
@@ -48,7 +48,7 @@ class Conversion(Asset):
         hard the machine runs. For efficiency that changes with load, or a machine that is on or
         off, write a ``Block``.
 
-        A machine that can run in several ways is a ``Piece``. Make its capacity a node: a
+        A machine that can run in several ways is an ``Element``. Make its capacity a node: a
         ``Supply`` of ``"plant capacity"`` has the size, the cost and the hourly profile, and each
         way is a ``Converter`` that also uses it, ``outputs={"heat": 0.9, "plant capacity": -1.0}``
         with ``rated_on="gas"``.

@@ -46,11 +46,11 @@ def test_step_00_readme_shows_what_the_script_does(capsys: pytest.CaptureFixture
 
     # The answers to the exercises.
     def cost(solar: float = 30.0, **battery: float) -> float:
-        pieces = [
+        elements = [
             module.solar.model_copy(update={"p_nom": solar}),
             module.battery.model_copy(update=battery),
         ]
-        return float(module.solve(*pieces, module.diesel, module.village).cost)
+        return float(module.solve(*elements, module.diesel, module.village).cost)
 
     assert math.isclose(cost(e_nom=12.0), 0.0, abs_tol=1e-9)
     assert math.isclose(cost(efficiency_discharge=0.5), 15.0)

@@ -2,22 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Composable, auditable, and independently verified energy-transition modeling."""
 
-from wendepy import builder, econ, limits, pieces, solvers, specs, verify
+from wendepy import builder, econ, elements, limits, solvers, specs, verify
 from wendepy.builder import Block, ModelBuilder, Results, inputs
-from wendepy.limits import Limit
-from wendepy.pieces import (
+from wendepy.elements import (
     Amount,
     Asset,
     Context,
     Conversion,
     Converter,
     Demand,
+    Element,
     HeatPump,
-    Piece,
     Sink,
     Storage,
     Supply,
 )
+from wendepy.limits import Limit
 from wendepy.specs import RegionGraph, Source
 
 __version__ = "0.1.0.dev0"
@@ -30,10 +30,10 @@ __all__ = [
     "Conversion",
     "Converter",
     "Demand",
+    "Element",
     "HeatPump",
     "Limit",
     "ModelBuilder",
-    "Piece",
     "RegionGraph",
     "Results",
     "Sink",
@@ -43,9 +43,9 @@ __all__ = [
     "__version__",
     "builder",
     "econ",
+    "elements",
     "inputs",
     "limits",
-    "pieces",
     "solvers",
     "specs",
     "verify",

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for wendepy.pieces.conversion, against cases solved by hand."""
+"""Tests for wendepy.elements.conversion, against cases solved by hand."""
 
 import math
 from collections.abc import Mapping
@@ -16,9 +16,9 @@ from wendepy import (
     Conversion,
     Converter,
     Demand,
+    Element,
     HeatPump,
     ModelBuilder,
-    Piece,
     RegionGraph,
     Results,
     Supply,
@@ -166,7 +166,7 @@ class FlexibleCHP(Asset):
             )
 
 
-class Atmosphere(Piece):
+class Atmosphere(Element):
     """Takes any amount of CO2."""
 
     def add_to(self, ctx: Context) -> None:

@@ -38,9 +38,9 @@ def _source(name: str, carrier: str, cost: float, **extra: Any) -> Supply:
     return Supply.model_validate({"name": name, "carrier": carrier, "marginal_cost": cost, **fixed})
 
 
-def _supply(*pieces: Supply | Sink) -> list[Block]:
+def _supply(*elements: Supply | Sink) -> list[Block]:
     """Sources and sinks around a constant load of 10."""
-    return [*pieces, Demand(name="load", value=10.0)]
+    return [*elements, Demand(name="load", value=10.0)]
 
 
 GAS_AND_OIL = _supply(_source("gas", "electricity", 10.0), _source("oil", "electricity", 30.0))

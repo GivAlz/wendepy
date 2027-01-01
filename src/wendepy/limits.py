@@ -86,7 +86,7 @@ class Limit(BaseModel):
         builder.add_limit(self, region=region)
         for bound in _SIGNS:
             if (value := getattr(self, bound)) is not None:
-                builder.record(self.name, bound, value, self.source, piece="Limit")
+                builder.record(self.name, bound, value, self.source, element="Limit")
 
     def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
         """Nothing to do: the builder writes all limits together."""
@@ -109,7 +109,7 @@ def add_row(
     its name with a demand. A term holds no value of the network, such as an efficiency, so that
     edits made after ``build()`` count.
 
-    A ``whole`` row ties the parts of one piece together ("charging and discharging have the same
+    A ``whole`` row ties the parts of one element together ("charging and discharging have the same
     power"). It means nothing if only some of them are active, so ``write()`` refuses that.
     """
     rows = n.meta.setdefault("limits", {})
