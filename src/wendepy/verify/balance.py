@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Independent post-solve energy, storage, limit, transmission, and cost verification.
 
@@ -71,8 +71,48 @@ def _store_links(n: pypsa.Network) -> tuple[pd.Series[Any], pd.Series[Any]]:
         empty = pd.Series(False, index=n.links.index, dtype=bool)
         return empty, empty.copy()
     buses = set(n.stores.bus)
-    machine = n.links.index.isin(n.meta.get("conversions", []))
+    machines = n.meta.get("conversions", {}).values()
+    machine = n.links.index.isin([link for links in machines for link in links])
     return n.links.bus1.isin(buses) & ~machine, n.links.bus0.isin(buses) & ~machine
+
+
+def rated_ports(n: pypsa.Network) -> pd.Series[Any]:
+    """Return the power each link is rated on: its input (``"p0"``) unless a block says otherwise.
+
+    A discharge link is rated at the grid, its output. ``n.meta["conversions"]`` holds the links of
+    each machine with their rated power.
+    """
+    ports = dict.fromkeys(n.meta.get("storage_discharge", []), "p1")
+    for links in n.meta.get("conversions", {}).values():
+        ports.update(links)
+    return pd.Series(ports, dtype=object).reindex(n.links.index, fill_value="p0")
+
+
+def rated_share(n: pypsa.Network) -> pd.Series[Any]:
+    """Return the capacity of each link per unit of ``p_nom``.
+
+    PyPSA sizes a discharge link inside the store; ``StorageSpec`` rates it at the grid.
+    """
+    eta = n.links.efficiency
+    discharges = n.links.index.isin(n.meta.get("storage_discharge", []))
+    share: pd.Series[Any] = eta.where(discharges & (eta > 0), 1.0)  # an edit can set it to 0
+    return share
+
+
+def only_takes(n: pypsa.Network) -> pd.Series[Any]:
+    """Return which generators are sinks: they can take energy, and never give any."""
+    p_min = n.get_switchable_as_dense("Generator", "p_min_pu")
+    p_max = n.get_switchable_as_dense("Generator", "p_max_pu")
+    takes: pd.Series[Any] = (p_min < 0).any(axis=0) & (p_max <= 0).all(axis=0)
+    return takes
+
+
+def _solved(n: pypsa.Network, frame: pd.DataFrame, names: pd.Index[Any]) -> pd.DataFrame:
+    """Return a solved time series of the components ``names``.
+
+    PyPSA does not export a series that is all zero, so after an import a missing one means 0.
+    """
+    return frame.reindex(columns=names, fill_value=0.0).reindex(index=n.snapshots)
 
 
 def _standing_loss(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -82,7 +122,7 @@ def _standing_loss(n: pypsa.Network) -> tuple[pd.DataFrame, pd.DataFrame]:
     Non-cyclic stores start from ``e_initial`` with zero standing loss in the first snapshot.
     """
     stores = n.stores
-    energy = n.stores_t.e.reindex(index=n.snapshots, columns=stores.index)
+    energy = _solved(n, n.stores_t.e, stores.index)
     if stores.empty or energy.empty:
         return energy.copy(), energy.copy()
     before = energy.shift(1)
@@ -107,7 +147,7 @@ def _ports(n: pypsa.Network) -> list[tuple[pd.Series[Any], pd.DataFrame, pd.Data
         bus = bus[bus.fillna("") != ""]
         if not bus.empty:
             efficiency = n.get_switchable_as_dense("Link", f"efficiency{k}")[bus.index]
-            power = n.links_t[f"p{k}"].reindex(index=n.snapshots, columns=bus.index)
+            power = _solved(n, n.links_t[f"p{k}"], bus.index)
             found.append((bus, efficiency, power))
         k += 1
     return found
@@ -116,11 +156,11 @@ def _ports(n: pypsa.Network) -> list[tuple[pd.Series[Any], pd.DataFrame, pd.Data
 def _dispatch(n: pypsa.Network) -> dict[str, pd.DataFrame]:
     """Solved power time series for each component type, aligned to snapshots and static index."""
     return {
-        "Generator": n.generators_t.p.reindex(index=n.snapshots, columns=n.generators.index),
-        "Load": n.loads_t.p.reindex(index=n.snapshots, columns=n.loads.index),
-        "Store": n.stores_t.p.reindex(index=n.snapshots, columns=n.stores.index),
-        "Link": n.links_t.p0.reindex(index=n.snapshots, columns=n.links.index),
-        "Link out": n.links_t.p1.reindex(index=n.snapshots, columns=n.links.index),
+        "Generator": _solved(n, n.generators_t.p, n.generators.index),
+        "Load": _solved(n, n.loads_t.p, n.loads.index),
+        "Store": _solved(n, n.stores_t.p, n.stores.index),
+        "Link": _solved(n, n.links_t.p0, n.links.index),
+        "Link out": _solved(n, n.links_t.p1, n.links.index),
     }
 
 
@@ -162,14 +202,7 @@ def annual(n: pypsa.Network) -> pd.DataFrame:
 
     parts: list[pd.DataFrame] = []
     if not n.generators.empty:
-        p_min = n.get_switchable_as_dense("Generator", "p_min_pu").reindex(
-            index=n.snapshots, columns=n.generators.index
-        )
-        p_max = n.get_switchable_as_dense("Generator", "p_max_pu").reindex(
-            index=n.snapshots, columns=n.generators.index
-        )
-        only_takes = (p_min < 0).any(axis=0) & (p_max <= 0).all(axis=0)
-        flow = only_takes.map({True: "sink", False: "generation"})
+        flow = only_takes(n).map({True: "sink", False: "generation"})
         parts.append(_rows(flow, hours @ p["Generator"], n.generators.bus))
     if not n.loads.empty:
         parts.append(_rows("demand", -(hours @ p["Load"]), n.loads.bus))
@@ -238,11 +271,9 @@ def check(
       for primary and extra ports (``bus2``, ``bus3``, ...).
     - ``"annual balance"``: annual energy closure on every bus from ``annual(n)``.
     - ``"storage"`` (if stores exist): state-of-charge recurrence, non-negativity, and capacity
-      upper bound; equal charge and discharge power on the carrier side for the pairs of links in
-      ``n.meta["symmetric_storage"]``.
-    - ``"limits"``: capacity bounds, dispatch bounds, optional annual energy limits
-      (``e_sum_min``/``e_sum_max``), and served load.
-      The links in each group of ``n.meta["shared_capacity"]`` together use one capacity.
+      upper bound.
+    - ``"limits"``: every row of ``n.meta["limits"]``, capacity bounds, dispatch bounds, optional
+      annual energy limits (``e_sum_min``/``e_sum_max``), and served load.
     - ``"transmission"`` (if ``n.meta["corridors"]`` is set): paired corridor symmetry.
     - ``"cost"`` (if ``reported_cost`` is given): ``reported_cost`` vs. the cost recomputed from
       the capacities, dispatch and cost inputs of every component. It does not read the objective,
@@ -261,7 +292,7 @@ def check(
         residual: pd.DataFrame | pd.Series[Any],
         size: pd.Series[Any] | float,
         unit: str,
-        floor: float = atol,
+        floor: pd.Series[Any] | float = atol,
     ) -> None:
         if isinstance(residual, pd.DataFrame):
             if residual.empty:
@@ -337,7 +368,7 @@ def check(
             )
 
     if not stores.empty:
-        energy = n.stores_t.e.reindex(index=n.snapshots, columns=stores.index)
+        energy = _solved(n, n.stores_t.e, stores.index)
         before, standing = _standing_loss(n)
         level = before - standing - p["Store"].mul(n.snapshot_weightings["stores"], axis=0)
         store_size = _size(energy, stores.e_nom_opt)
@@ -350,20 +381,60 @@ def check(
             store_size,
             energy_unit,
         )
-        pairs = n.meta.get("symmetric_storage", [])
-        if pairs:
-            charge, discharge = (list(side) for side in zip(*pairs, strict=True))
-            drawn = links.p_nom_opt[charge]
-            given = (links.p_nom_opt * links.efficiency)[discharge].set_axis(drawn.index)
-            judge(
-                "storage",
-                "equal charge and discharge power",
-                drawn - given,
-                _size(drawn, given),
-                power_unit,
-            )
 
     hours = n.snapshot_weightings["generators"]
+    takes, rated = only_takes(n), rated_share(n)
+    for name, row in n.meta.get("limits", {}).items():
+        flows: list[pd.Series[Any]] = []
+        sizes: list[float] = []
+        for kind, component, what, factor in row["terms"]:
+            static = n.components[kind].static
+            if not static.at[component, "active"]:
+                continue
+            if what in ("p_nom", "e_nom"):
+                share = rated[component] if kind == "Link" else 1.0
+                opt = static.at[component, f"{what}_opt"]
+                sizes.append(factor * share * opt)
+            elif kind == "Generator":
+                made = p["Generator"][component]
+                flows.append(factor * (-made if takes[component] else made))
+            elif what == "p0/p_max_pu":  # the capacity in use
+                only = pd.Index([component])
+                usable = n.get_switchable_as_dense("Link", "p_max_pu", inds=only)[component]
+                flows.append(factor * (p["Link"][component] / usable.where(usable > 0)).fillna(0.0))
+            else:  # positive whether it goes in or out, unless the link itself runs backwards
+                amount = _solved(n, n.links_t[what], pd.Index([component]))[component].abs()
+                flows.append(factor * np.copysign(amount, p["Link"][component]))
+        parts = pd.DataFrame(0.0, index=["the whole run"], columns=[0])
+        length: pd.Series[Any] | float = 1.0
+        if flows:
+            parts = pd.concat(flows, axis=1, ignore_index=True)
+        if flows and row["per"] != "hour":
+            period = (
+                pd.Series("the whole run", index=n.snapshots)
+                if row["per"] is None
+                else pd.DatetimeIndex(n.snapshots)
+                .tz_localize(None)
+                .to_period(row["per"][0].upper())  # D, M, Q or Y
+            )
+            parts = parts.mul(hours, axis=0).groupby(period).sum()
+            length = hours.groupby(period).sum()
+        total = parts.sum(axis=1) + sum(sizes)
+        low, high = row["at_least"], row["at_most"]
+        if row["equal_to"] is not None:
+            low = high = row["equal_to"]
+        below = (low - total).clip(lower=0) if low is not None else 0.0 * total
+        above = (total - high).clip(lower=0) if high is not None else 0.0 * total
+        judge(
+            "limits",
+            f"limit {name!r}",
+            below + above,
+            parts.abs().sum(axis=1) + sum(map(abs, sizes)),
+            "units",
+            # The solver keeps its tolerance on the row divided by the hours of the period.
+            atol * length,
+        )
+
     scaled_annual = bool(n.meta.get("scale_annual_rows", False))
     for comp, nom, unit in (
         ("Generator", "p_nom", power_unit),
@@ -428,27 +499,6 @@ def check(
                 energy_unit,
                 floor,
             )
-
-    for name, group in n.meta.get("shared_capacity", {}).items():
-        first = float(links.p_nom_opt[group[0]])
-        others = links.p_nom_opt[group[1:]]
-        judge(
-            "limits",
-            "modes with different capacities",
-            others - first,
-            _size(others, pd.Series(first, index=others.index)),
-            power_unit,
-        )
-        limit = n.get_switchable_as_dense("Link", "p_max_pu")[group]
-        used = (p["Link"][group] / limit.where(limit > 0)).sum(axis=1).to_frame(name)
-        size = pd.Series({name: first})
-        judge(
-            "limits",
-            "modes above their shared capacity",
-            (used - size).clip(lower=0),
-            size,
-            power_unit,
-        )
 
     if not n.loads.empty:
         demand = n.get_switchable_as_dense("Load", "p_set").reindex(

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Composable model assembly protocol, builder, provenance table, and result container."""
 
@@ -14,7 +14,7 @@ import linopy
 import pandas as pd
 import pypsa
 
-from wendepy import solvers, verify
+from wendepy import limits, solvers, verify
 from wendepy.solvers.base import Solver, SolveResult
 from wendepy.specs import RegionGraph, Source
 
@@ -61,12 +61,12 @@ def inputs(network: pypsa.Network) -> pd.DataFrame:
 
 
 def _inputs_digest(network: pypsa.Network) -> str:
-    """Digest everything the LP is made from: snapshot weights and all component inputs.
+    """Digest everything the LP is made from: snapshot weights, limits and all component inputs.
 
     What a solve writes is left out (outputs, ``control`` and the ``SubNetwork`` table), so solving
     a network does not change its digest.
     """
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(repr(network.meta.get("limits")).encode())
     frames = [("snapshots", network.snapshot_weightings)]
     for component in network.components:
         if component.name == "SubNetwork":
@@ -99,7 +99,7 @@ def _fixed_capital_cost(network: pypsa.Network) -> float:
         (network.stores, "e_nom"),
     ):
         if not static.empty:
-            fixed = ~static[f"{nom}_extendable"]
+            fixed = ~static[f"{nom}_extendable"] & static["active"]
             total += float((static.capital_cost * static[nom])[fixed].sum())
     return total
 
@@ -107,21 +107,29 @@ def _fixed_capital_cost(network: pypsa.Network) -> float:
 def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
     """Return one row per generator, link and store.
 
-    ``capacity`` and ``capital_cost`` (per unit of it) are on the side the spec is rated on.
+    ``capacity``, ``capital_cost`` (per unit of it) and the ``energy`` of a link are on the side the
+    spec is rated on: the output of a boiler, what a battery delivers to the grid, the input of a
+    link that no spec describes. A sink has negative energy, and a store its net discharge.
     ``cost`` is the fixed and running cost, and adds up to the cost of the system. ``curtailed`` is
     what a source with an hourly profile could have given but did not.
     """
     hours = network.snapshot_weightings["generators"]
     costs = network.statistics.system_cost(groupby=False, round=15)
-    discharge_links = set(network.meta.get("storage_discharge", ()))
-    limits = network.generators_t.p_max_pu.reindex(
+    rated = verify.balance.rated_share(network)
+    # PyPSA counts what leaves the bus as positive: turn outputs around.
+    links = {
+        link: network.links_t[port][link] * (1.0 if port == "p0" else -1.0)
+        for link, port in verify.balance.rated_ports(network).items()
+    }
+    p_max_pu = network.generators_t.p_max_pu.reindex(
         index=network.snapshots,
         columns=network.generators_t.p_max_pu.columns.intersection(network.generators.index),
     )
-    if not limits.empty:
-        possible = limits.clip(lower=0.0) * network.generators.p_nom_opt.reindex(limits.columns)
+    if not p_max_pu.empty:
+        size = network.generators.p_nom_opt.reindex(p_max_pu.columns)
+        possible = p_max_pu.clip(lower=0.0) * size
         dispatched = network.generators_t.p.reindex(
-            index=network.snapshots, columns=limits.columns, fill_value=0.0
+            index=network.snapshots, columns=p_max_pu.columns, fill_value=0.0
         ).clip(lower=0.0)
         curtailed = hours @ (possible - dispatched).clip(lower=0.0)
     else:
@@ -129,7 +137,7 @@ def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     specs = (
         ("Generator", network.generators, network.generators_t.p, "bus", "p_nom"),
-        ("Link", network.links, network.links_t.p0, "bus0", "p_nom"),
+        ("Link", network.links, pd.DataFrame(links), "bus0", "p_nom"),
         ("Store", network.stores, network.stores_t.p, "bus", "e_nom"),
     )
     for kind, static, dispatch, bus_col, nom in specs:
@@ -138,18 +146,15 @@ def _summarize_components(network: pypsa.Network) -> pd.DataFrame:
         aligned = dispatch.reindex(index=network.snapshots, columns=static.index)
         energy = hours @ aligned
         for name in static.index:
-            # PyPSA sizes a discharge link inside the store; StorageSpec rates it at the grid.
-            discharges = kind == "Link" and name in discharge_links
-            eta = float(static.loc[name, "efficiency"]) if discharges else 1.0
-            rated = eta if eta > 0 else 1.0  # an edit after build() can set it to 0
+            share = float(rated[name]) if kind == "Link" else 1.0
             rows.append(
                 {
                     "kind": kind,
                     "name": name,
                     "bus": static.loc[name, bus_col],
-                    "capacity": float(static.loc[name, f"{nom}_opt"]) * rated,
+                    "capacity": float(static.loc[name, f"{nom}_opt"]) * share,
                     "extendable": bool(static.loc[name, f"{nom}_extendable"]),
-                    "capital_cost": float(static.loc[name, "capital_cost"]) / rated,
+                    "capital_cost": float(static.loc[name, "capital_cost"]) / share,
                     "energy": float(energy.loc[name]),
                     "curtailed": float(curtailed.get(name, 0.0)) if kind == "Generator" else 0.0,
                     "cost": float(costs.get((kind, name), 0.0)),
@@ -199,6 +204,7 @@ class ModelBuilder:
         self.blocks: list[Block] = []
         self._network: pypsa.Network | None = None
         self._provenance: list[dict[str, Any]] = []
+        self._limits: list[limits.Limit] | None = None
 
     @property
     def network(self) -> pypsa.Network:
@@ -264,6 +270,15 @@ class ModelBuilder:
             raise ValueError(f"there is already a {kind} named {name!r}")
         self.network.add(kind, name, **attributes)
 
+    def add_limit(self, limit: limits.Limit) -> None:
+        """Add a limit from within a block's ``add_components``. Users write ``add(limit)``.
+
+        Its names are looked up once all blocks have added their components.
+        """
+        if self._limits is None:
+            raise RuntimeError("add_limit() is for add_components(); elsewhere, use add(limit)")
+        self._limits.append(limit)
+
     def profile(self, region: str, key: str) -> pd.Series[Any]:
         """Look up a time-series profile for ``region`` (checking ``region:key`` then ``key``)."""
         if self.profiles is None:
@@ -314,23 +329,31 @@ class ModelBuilder:
             n.snapshot_weightings = weights
         n.meta["units"] = dict(self.units)
         n.meta["regions"] = list(self.regions.nodes)
+        n.meta["limits"] = {}
 
         self._network = n
         self._provenance = []
+        self._limits = []
         try:
             for block in self.blocks:
                 block.add_components(self)
             n.meta["inputs"] = list(self._provenance)
+            prefixes = [self.regions.prefix(region) for region in self.regions.nodes]
+            for limit in self._limits:
+                limits.resolve(n, limit, prefixes)
+            self._limits = None
             self._create_model(n)
         finally:
             self._network = None
+            self._limits = None
         return n
 
     def _create_model(self, n: pypsa.Network) -> None:
-        """Write the LP of ``n`` with all block constraints, and remember what it was made from."""
+        """Write the LP of ``n`` with all limits and block constraints, and what it was made of."""
         self._network = n
         try:
             n.optimize.create_model(include_objective_constant=False)
+            limits.write(n, n.model)
             for block in self.blocks:
                 block.add_constraints(self, n.model)
         except Exception:
@@ -371,8 +394,8 @@ class ModelBuilder:
         """Warn on ill-scaled LPs, solve ``network``, and independently verify the solution.
 
         If ``network`` was edited after ``build()``, its equations are rewritten first, including
-        the constraints of this builder's blocks. ``inputs(network)`` keeps the values given to
-        ``build()``.
+        the limits in ``network.meta["limits"]`` and the constraints of this builder's blocks.
+        ``inputs(network)`` keeps the values given to ``build()``.
         """
         self._refresh_model(network)
         if warn_ranges and "ranges" in network.meta:

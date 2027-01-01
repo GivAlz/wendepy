@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 wendepy contributors
+# SPDX-FileCopyrightText: 2026-2027 wendepy contributors
 # SPDX-License-Identifier: Apache-2.0
 """Machines that turn one carrier into others, and the block that adds them to a model.
 
@@ -21,6 +21,7 @@ from pydantic import Field
 
 from wendepy.blocks.power import _scale
 from wendepy.builder import ModelBuilder
+from wendepy.limits import IN_USE, add_row
 from wendepy.specs import Asset
 
 __all__ = ["Context", "Conversion", "ConversionBlock", "Converter", "HeatPump", "Mode"]
@@ -153,6 +154,9 @@ class ConversionBlock:
         n = builder.network
         weight = builder.regions.weight(region)
         name = builder.component_name(region, machine.name)
+        machines = n.meta.setdefault("conversions", {})
+        if name in machines:
+            raise ValueError(f"there is already a machine named {name!r}")
         available: float | pd.Series[Any] = (
             builder.profile(region, machine.availability)
             if isinstance(machine.availability, str)
@@ -177,7 +181,7 @@ class ConversionBlock:
                 "set rated_on to one shared carrier"
             )
 
-        links: list[str] = []
+        links: dict[str, str] = {}  # the link of each mode, and the port it is rated on
         for mode, rated_on, rated in resolved:
             link = f"{name}_{mode.name.strip()}" if len(modes) > 1 else name
             ports: dict[str, Any] = {}
@@ -206,10 +210,25 @@ class ConversionBlock:
                 **ports,
             )
             builder.record(link, "rated_on", rated_on, machine.source)
-            links.append(link)
-        n.meta.setdefault("conversions", []).extend(links)
-        if len(links) > 1:
-            n.meta.setdefault("shared_capacity", {})[name] = links
+            links[link] = f"p{[mode.input, *mode.outputs].index(rated_on)}"
+        machines[name] = links
+        first, *others = links
+        for other in others:
+            add_row(
+                n,
+                f"{other}: same capacity as {first}",
+                [("Link", other, "p_nom", 1.0), ("Link", first, "p_nom", -1.0)],
+                equal_to=0.0,
+            )
+        if others:
+            in_use = [("Link", link, IN_USE, 1.0) for link in links]
+            add_row(
+                n,
+                f"{name}: modes share one capacity",
+                [*in_use, ("Link", first, "p_nom", -1.0)],
+                at_most=0.0,
+                per="hour",
+            )
 
         for key in ("capex", "opex_fix", "marginal_cost", "lifetime", "wacc", "availability"):
             builder.record(name, key, getattr(machine, key), machine.source)
@@ -223,44 +242,7 @@ class ConversionBlock:
         builder.record(name, "p_nom_max", _scale(machine.p_nom_max, weight), machine.source)
 
     def add_constraints(self, builder: ModelBuilder, model: linopy.Model) -> None:
-        """Make the modes of each machine share one capacity."""
-        n = builder.network
-        for region in builder.regions.nodes:
-            for machine in self.conversions:
-                name = builder.component_name(region, machine.name)
-                links = n.meta.get("shared_capacity", {}).get(name)
-                if links is None:  # one mode: the limit of its link is enough
-                    continue
-                extendable = n.links.loc[links, "p_nom_extendable"]
-                if extendable.nunique() > 1:
-                    raise ValueError(
-                        f"{name}: modes sharing capacity must all be extendable or all fixed"
-                    )
-                # input / p_max_pu is the capacity a mode uses. Where p_max_pu is 0 its input is 0.
-                limit = n.get_switchable_as_dense("Link", "p_max_pu")[links]
-                weight = (1 / limit.where(limit > 0)).fillna(0.0)
-                used = (model.variables["Link-p"].sel(name=links) * weight).sum("name")
-                if bool(extendable.iloc[0]):
-                    size = model.variables["Link-p_nom"]
-                    model.add_constraints(
-                        used - size.sel(name=links[0], drop=True) <= 0,
-                        name=f"Conversion-shared-{name}",
-                    )
-                    for other in links[1:]:
-                        model.add_constraints(
-                            size.at[other] - size.at[links[0]] == 0,
-                            name=f"Conversion-one-size-{other}",
-                        )
-                else:
-                    p_noms = n.links.loc[links, "p_nom"]
-                    if p_noms.nunique() > 1:
-                        raise ValueError(
-                            f"{name}: fixed modes sharing capacity must have equal p_nom"
-                        )
-                    model.add_constraints(
-                        used <= float(p_noms.iloc[0]),
-                        name=f"Conversion-shared-{name}",
-                    )
+        """Nothing to do: the builder writes all limits together."""
 
 
 def _rated_flow(machine: Conversion, mode: Mode) -> tuple[str, float | pd.Series[Any]]:
